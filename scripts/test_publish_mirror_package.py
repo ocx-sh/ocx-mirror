@@ -22,6 +22,17 @@ BASE = [
 
 STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
+if [[ "$1 $2" == "package create" && -n "${STUB_CREATE_CODE:-}" ]]; then
+    exit "$STUB_CREATE_CODE"
+fi
+# `push` fails STUB_PUSH_FAILS times with STUB_PUSH_CODE, then succeeds.
+if [[ "$1 $2" == "package push" && -n "${STUB_PUSH_FAILS:-}" ]]; then
+    n=$(cat "$STUB_COUNTER" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$STUB_COUNTER"
+    if ((n < STUB_PUSH_FAILS)); then
+        exit "$STUB_PUSH_CODE"
+    fi
+fi
 # `create` is the last moment the staged tree exists; record the binary it holds.
 if [[ "$1 $2" == "package create" ]]; then
     printf 'layout: %s\\n' "$(cd "$3" && find bin -type f | sort | tr '\\n' ' ')" >> "$STUB_LOG"
@@ -38,14 +49,19 @@ def run(tmp_path: Path):
     stub.chmod(0o755)
     binary = tmp_path / "ocx-mirror-binary"
     binary.write_bytes(b"x")
+    sleeper = bin_dir / "sleep"
+    sleeper.write_text('#!/usr/bin/env bash\necho "sleep $1" >> "$STUB_LOG"\n', encoding="utf-8")
+    sleeper.chmod(0o755)
     log = tmp_path / "argv.log"
 
-    def go(*args: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    def go(*args: str, env_extra: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         env = {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "STUB_LOG": str(log),
             "GITHUB_TOKEN": TOKEN,
             "OCX_AUTH_ghcr_io_PASSWORD": TOKEN,
+            "STUB_COUNTER": str(tmp_path / "push.count"),
+            **(env_extra or {}),
         }
         result = subprocess.run(
             [
@@ -72,6 +88,18 @@ def push_line(calls: list[str]) -> str:
     pushes = [c for c in calls if c.startswith("package push")]
     assert len(pushes) == 1, calls
     return pushes[0]
+
+
+def pushes(calls: list[str]) -> list[str]:
+    return [c for c in calls if c.startswith("package push")]
+
+
+def sleeps(calls: list[str]) -> list[str]:
+    return [c.split()[1] for c in calls if c.startswith("sleep ")]
+
+
+def failing_push(code: int, times: int) -> dict[str, str]:
+    return {"STUB_PUSH_CODE": str(code), "STUB_PUSH_FAILS": str(times)}
 
 
 def test_a_bare_publish_creates_then_pushes_with_no_extra_flags(run) -> None:
@@ -133,6 +161,43 @@ def test_the_metadata_flag_reaches_create(run) -> None:
 def test_no_environment_value_is_printed(run) -> None:
     result, calls = run("--sign", "--cascade")
     assert TOKEN not in result.stdout + result.stderr + "\n".join(calls)
+
+
+def test_a_registry_lag_once_is_ridden_over(run) -> None:
+    result, calls = run("--sign", env_extra=failing_push(79, 1))
+    assert result.returncode == 0, result.stderr
+    assert len(pushes(calls)) == 2 and pushes(calls)[0] == pushes(calls)[1]
+    assert sleeps(calls) == ["10"]
+
+
+def test_a_temp_fail_twice_waits_longer_each_time(run) -> None:
+    result, calls = run(env_extra=failing_push(75, 2))
+    assert result.returncode == 0, result.stderr
+    assert len(pushes(calls)) == 3
+    assert sleeps(calls) == ["10", "30"]
+
+
+def test_a_lag_that_never_clears_gives_up_with_its_code(run) -> None:
+    result, calls = run(env_extra=failing_push(79, 99))
+    assert result.returncode == 79
+    assert len(pushes(calls)) == 4
+    assert sleeps(calls) == ["10", "30", "90"]
+    assert TOKEN not in result.stderr
+
+
+@pytest.mark.parametrize("code", [80, 65])
+def test_any_other_push_failure_exits_at_once(run, code: int) -> None:
+    result, calls = run(env_extra=failing_push(code, 99))
+    assert result.returncode == code
+    assert len(pushes(calls)) == 1
+    assert sleeps(calls) == []
+
+
+def test_a_failed_create_is_not_retried(run) -> None:
+    result, calls = run(env_extra={"STUB_CREATE_CODE": "79"})
+    assert result.returncode == 79
+    assert len([c for c in calls if c.startswith("package create")]) == 1
+    assert pushes(calls) == [] and sleeps(calls) == []
 
 
 def test_a_missing_identifier_is_a_usage_error(run, tmp_path: Path) -> None:
