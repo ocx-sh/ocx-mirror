@@ -12,7 +12,7 @@
 # (bin/ocx-mirror.exe for a windows/* platform) and nothing else.
 # Registry credentials and signing identity come from the environment
 # of `ocx` itself; this script reads none and prints none. Exit 64 on a usage error,
-# otherwise the exit code of the failing ocx step.
+# otherwise the exit code of the failing ocx step (a push that exits 75 or 79 is retried first).
 set -euo pipefail
 
 usage() {
@@ -91,4 +91,21 @@ install -m 0755 "$binary" "$work/stage/bin/$staged"
 # `push` derives the metadata sidecar from the bundle `create` wrote, so no --metadata there.
 ocx package create "$work/stage" -m "$metadata" -o "$work/ocx-mirror.tar.xz" -p "$platform"
 echo "==> Publishing ${identifier} (${platform})" >&2
-ocx package push --identifier "$identifier" --platform "$platform" ${push_flags[@]+"${push_flags[@]}"} "$work/ocx-mirror.tar.xz"
+# Retry on 75 (ocx TempFail, its one automatic-retry code) and 79 (NotFound: the registry lags a just-pushed manifest).
+# ocx signs before it writes the tag, so a failed attempt leaves no unsigned tagged manifest: the whole push is the retry unit.
+waits=(10 30 90)
+attempt=1
+while :; do
+    rc=0
+    ocx package push --identifier "$identifier" --platform "$platform" ${push_flags[@]+"${push_flags[@]}"} "$work/ocx-mirror.tar.xz" || rc=$?
+    case "$rc" in
+        0) exit 0 ;;
+        75 | 79) ;;
+        *) exit "$rc" ;;
+    esac
+    ((attempt <= ${#waits[@]})) || exit "$rc"
+    wait_s="${waits[attempt - 1]}"
+    echo "publish_mirror_package: push attempt ${attempt} exited ${rc}; retrying in ${wait_s}s" >&2
+    sleep "$wait_s"
+    attempt=$((attempt + 1))
+done
