@@ -26,7 +26,7 @@ for the mirror until the CLI pin moves — which Phase 7 does on every bump, as
 its own commit. Say which surface, and so which commit, each finding is on.
 
 **And a third position the table hides: the mirror is also a *child*.** It runs
-under `ocx exec` / `ocx run`, so a change to what the *parent* ocx puts in a
+under `ocx exec`, so a change to what the *parent* ocx puts in a
 child's environment reaches the mirror without either surface moving — the
 operator's ocx did. `ocx_config::env::Env::apply_ocx_config` is the function to
 diff for this. Example from the 0.6.2→main range: the parent now forwards
