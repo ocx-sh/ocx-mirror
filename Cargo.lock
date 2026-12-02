@@ -3487,6 +3487,7 @@ dependencies = [
  "log",
  "ocx_env",
  "ocx_exit",
+ "ocx_launch",
  "ocx_oci",
  "ocx_trust",
  "ocx_util",
@@ -3500,7 +3501,6 @@ dependencies = [
  "toml",
  "toml_edit",
  "url",
- "which",
 ]
 
 [[package]]
@@ -3569,6 +3569,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "ocx_launch"
+version = "0.6.8"
+dependencies = [
+ "libc",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -3830,6 +3841,7 @@ dependencies = [
  "ocx_env",
  "ocx_exit",
  "ocx_index",
+ "ocx_launch",
  "ocx_oci",
  "ocx_store",
  "ocx_util",
@@ -3839,6 +3851,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "serde_yaml_ng",
+ "sha2 0.11.1",
  "strsim",
  "thiserror 2.0.21",
  "tokio",
@@ -3904,11 +3917,13 @@ name = "ocx_store"
 version = "0.6.8"
 dependencies = [
  "dunce",
+ "filetime",
  "hex",
  "log",
  "ocx_config",
  "ocx_env",
  "ocx_exit",
+ "ocx_launch",
  "ocx_oci",
  "ocx_util",
  "serde",
