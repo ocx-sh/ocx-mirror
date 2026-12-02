@@ -6,7 +6,7 @@ uv = "ocx.sh/astral-sh/uv:0.13.0"
 lychee = "ocx.sh/lychee/lychee:0.24.2"
 prek = "ocx.sh/prek/prek:0.5.5"
 actionlint = "ocx.sh/actionlint/actionlint:1.7.12"
-ocx = "ocx.sh/ocx/cli:0.6.8-canary_20261130111742"  # canary of ocx main at d11efad6; only the newest three canaries are kept, so move this to the next ocx release
+ocx = "ocx.sh/ocx/cli:0.6.8-canary_20261202133104"  # canary of ocx main at 805dda90; only the newest three canaries are kept, so move this to the next ocx release
 zot = "ocx.sh/project-zot/zot:2.1.21"
 cosign = "ocx.sh/sigstore/cosign:3.1.1"
 
