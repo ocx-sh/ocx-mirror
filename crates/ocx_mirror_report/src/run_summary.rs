@@ -155,7 +155,7 @@ pub enum AnnounceOutcome {
     /// was made. Steady state for a mirror that is up to date — and the state
     /// an owner sees forever after adding `announce:` to an already-complete
     /// mirror, because nothing new will ever publish to trigger it. The
-    /// catch-up is manual: `ocx package announce --package <p> --tags <set>`.
+    /// catch-up is manual: `ocx package announce <p> --tags <set>`.
     NothingToAnnounce {
         /// Logical index package that would have been announced.
         package: String,

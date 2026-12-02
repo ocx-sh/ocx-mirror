@@ -137,7 +137,7 @@ Four legs raise that. Since the 0.6 CLI rename three of them — `describe` to *
 
 | Leg | Spawns | Floor | Why an older binary refuses it |
 |---|---|---|---|
-| `pipeline announce` | `ocx package announce <package> --tags-file` | 0.6.1 | the positional package (0.6.1; `--package` is a hidden alias until 0.7) and `--tags-file` (0.6.0, replaced `--tags-from-file`) |
+| `pipeline announce` | `ocx package announce <package> --tags-file` | 0.6.1 | the positional package (0.6.1) and `--tags-file` (0.6.0, replaced `--tags-from-file`) |
 | `pipeline describe` | `ocx package description push` | 0.6.0 | `description` did not exist as a subcommand |
 | `pipeline cascade` | `ocx package cascade repair --tags-file` (then its closing announce) | 0.6.2 | `--tags-file` replaced `--announce-tags` with no deprecation window |
 | `pipeline prepare`, `package sync` | `ocx package create --platform --metadata` | 0.6.3 | create pins a dependency the spec names by tag alone to each platform's manifest digest; resolving and then pushing an `ocx.sh/…` pin routed through the index needs [ocx-sh/ocx#504](https://github.com/ocx-sh/ocx/issues/504)'s fix |
