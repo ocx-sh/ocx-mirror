@@ -34,6 +34,21 @@ pub struct RegistrySyncOptions {
     #[arg(long)]
     pub repair_catalog: bool,
 
+    /// Record the `c/index.json` each mirror-signed source serves now as this
+    /// mirror's own, then stop: nothing is copied or signed. Without a value,
+    /// only sources with no record are adopted. With values, only the sources
+    /// serving one of the named sha256 digests are adopted, whatever their record
+    #[arg(
+        long,
+        value_name = "DIGEST",
+        num_args = 0..=1,
+        require_equals = true,
+        action = clap::ArgAction::Append,
+        value_parser = crate::registry_sync::cache::parse_served_digest,
+        conflicts_with = "repair_catalog"
+    )]
+    pub adopt_served_index: Option<Vec<String>>,
+
     /// Directory for the source-catalog digest and the index lock files.
     /// Defaults to `${XDG_CACHE_HOME:-~/.cache}/ocx-mirror`. Never inside
     /// `output:`

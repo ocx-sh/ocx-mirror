@@ -11,7 +11,7 @@ use crate::error::MirrorError;
 use crate::filter;
 use crate::normalizer;
 use crate::pipeline::mirror_result::MirrorResult;
-use crate::pipeline::mirror_task::{MirrorTask, VariantContext};
+use crate::pipeline::mirror_task::{MirrorTask, SbomTask, VariantContext};
 use crate::pipeline::orchestrator;
 use crate::pipeline::target_registry;
 use crate::resolver;
@@ -73,6 +73,22 @@ impl Sync {
         // Resolve assets per variant + normalize versions
         let effective_variants = spec.effective_variants();
         let mut resolved_versions = Vec::new();
+        // Same upstream-SBOM resolution as `pipeline plan` (C-003), so a local
+        // sync honours `sbom.assets` and url-index SBOMs exactly as CI does.
+        let sbom_patterns = match spec.sbom.as_ref() {
+            Some(sbom) => Some(
+                sbom.assets
+                    .as_ref()
+                    .map(|a| a.compiled())
+                    .transpose()
+                    .map_err(|e| MirrorError::SpecInvalid(vec![e]))?
+                    .unwrap_or_default(),
+            ),
+            None => None,
+        };
+        // Versions whose upstream SBOM is ambiguous; reported as failures below
+        // unless the version is already mirrored.
+        let mut sbom_failures: Vec<(String, String)> = Vec::new();
 
         for variant in &effective_variants {
             let patterns = variant
@@ -82,7 +98,15 @@ impl Sync {
 
             for version_info in &upstream_versions {
                 match resolver::resolve_assets(version_info, &patterns) {
-                    AssetResolution::Resolved(platforms) => {
+                    AssetResolution::Resolved(mut platforms) => {
+                        if let Some(patterns) = &sbom_patterns
+                            && let Err(message) = resolver::resolve_sboms(version_info, &mut platforms, patterns)
+                        {
+                            let error = MirrorError::SbomAmbiguous(message);
+                            log::error!("[{}] {error}", spec.name);
+                            sbom_failures.push((version_info.version.clone(), error.to_string()));
+                            continue;
+                        }
                         match normalizer::normalize_version(&version_info.version, &build_ts) {
                             Ok(normalized) => {
                                 // Prepend variant prefix to the normalized version tag
@@ -167,9 +191,22 @@ impl Sync {
             self.options.latest,
         );
 
+        // An ambiguous SBOM fails its version, unless that version is already published.
+        let sbom_failures: Vec<String> = sbom_failures
+            .into_iter()
+            .filter(|(version, _)| {
+                !Version::parse(version).is_some_and(|parsed| all_tags.contains(&parsed.to_string()))
+            })
+            .map(|(version, error)| format!("{version}: {error}"))
+            .collect();
+
         if filtered.is_empty() {
             log::info!("[{}] Nothing to mirror", spec.name);
-            return Ok(());
+            return if sbom_failures.is_empty() {
+                Ok(())
+            } else {
+                Err(MirrorError::ExecutionFailed(sbom_failures))
+            };
         }
 
         // Build mirror tasks — find variant context for each resolved version
@@ -215,6 +252,11 @@ impl Sync {
                     variant: rv.variant.as_ref().map(|name| VariantContext {
                         name: name.clone(),
                         is_default: eff_variant.is_default,
+                    }),
+                    sbom: spec.sbom.as_ref().map(|config| SbomTask {
+                        config: config.clone(),
+                        upstream: platform_asset.sbom.clone(),
+                        run_command: true,
                     }),
                 });
             }
@@ -287,23 +329,24 @@ impl Sync {
             },
             &crate::annotations::build_annotations(&spec.annotations),
             sign.as_ref(),
+            spec.sbom.as_ref(),
         )
         .await;
 
         // Report results
         let has_failures = options::report_results(&results, self.options.format, printer);
 
-        if has_failures {
-            let errors: Vec<String> = results
-                .iter()
-                .filter_map(|r| match r {
+        if has_failures || !sbom_failures.is_empty() {
+            let errors: Vec<String> = sbom_failures
+                .into_iter()
+                .chain(results.iter().filter_map(|r| match r {
                     MirrorResult::Failed {
                         version,
                         platform,
                         error,
                     } => Some(format!("{version} {platform}: {error}")),
                     _ => None,
-                })
+                }))
                 .collect();
             return Err(MirrorError::ExecutionFailed(errors));
         }
@@ -317,7 +360,17 @@ pub(crate) async fn list_upstream_versions(
     spec: &MirrorSpec,
     spec_dir: &std::path::Path,
 ) -> Result<Vec<source::VersionInfo>, MirrorError> {
-    let mut versions = crawl_source(spec, spec_dir).await?;
+    list_upstream_versions_in(spec, spec_dir, source::generator::GeneratorEnv::Inherit).await
+}
+
+/// [`list_upstream_versions`] with the environment a `generator:` runs under:
+/// a caller holding credentials passes `Isolated`.
+pub(crate) async fn list_upstream_versions_in(
+    spec: &MirrorSpec,
+    spec_dir: &std::path::Path,
+    generator_env: source::generator::GeneratorEnv,
+) -> Result<Vec<source::VersionInfo>, MirrorError> {
+    let mut versions = crawl_source(spec, spec_dir, generator_env).await?;
 
     // One seam, four callers: `sync`, `check`, `pipeline plan` and a
     // `--plan`-less `prepare` all see rewritten URLs, and `plan.json` carries
@@ -348,7 +401,11 @@ pub(crate) async fn list_upstream_versions(
 }
 
 /// The source crawl itself, before any download-host rewrite.
-async fn crawl_source(spec: &MirrorSpec, spec_dir: &std::path::Path) -> Result<Vec<source::VersionInfo>, MirrorError> {
+async fn crawl_source(
+    spec: &MirrorSpec,
+    spec_dir: &std::path::Path,
+    generator_env: source::generator::GeneratorEnv,
+) -> Result<Vec<source::VersionInfo>, MirrorError> {
     match &spec.source {
         spec::Source::GithubRelease {
             owner,
@@ -383,7 +440,7 @@ async fn crawl_source(spec: &MirrorSpec, spec_dir: &std::path::Path) -> Result<V
             }
             spec::UrlIndexMode::Generator { generator } => {
                 log::debug!("Running generator: {}", generator.command.join(" "));
-                source::url_index::from_generator(generator, spec_dir)
+                source::url_index::from_generator(generator, spec_dir, generator_env)
                     .await
                     .map_err(|e| MirrorError::SourceError(format!("generator failed: {e}")))
             }

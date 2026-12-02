@@ -29,6 +29,7 @@ pub fn make_all_failed_summary() -> RunSummary {
             message: "binary not found".to_string(),
         }],
         job_url: None,
+        exit_code: None,
     };
     let mut v = version(VersionStatus::Failed, "3.7.0");
     v.platforms_failed = vec![failure];
@@ -63,6 +64,7 @@ pub fn make_partial_summary() -> RunSummary {
             message: "exit 1".to_string(),
         }],
         job_url: None,
+        exit_code: None,
     };
     let mut v = version(VersionStatus::Partial, "3.7.0");
     v.platforms_pushed = vec!["linux/amd64".to_string()];
@@ -105,6 +107,7 @@ pub fn version(status: VersionStatus, version: &str) -> VersionSummary {
         test_failures: vec![],
         platforms_excluded: vec![],
         layer_reuse: LayerReuse::default(),
+        sbom_sources: Default::default(),
     }
 }
 

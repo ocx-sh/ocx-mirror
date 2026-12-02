@@ -99,6 +99,8 @@ fn version_info(version: &str, is_prerelease: bool) -> source::VersionInfo {
         assets: std::collections::HashMap::new(),
         asset_digests: std::collections::HashMap::new(),
         is_prerelease,
+        sboms: std::collections::HashMap::new(),
+        sbom_default: None,
     }
 }
 

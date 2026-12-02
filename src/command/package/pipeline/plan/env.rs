@@ -172,6 +172,7 @@ pub fn build_env_plan_entries(
                 // Env wheels already verify their lock sha256 in
                 // `python_prepare`; a second path is out of scope.
                 digest: None,
+                sbom: None,
             });
         }
     }

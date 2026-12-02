@@ -7,6 +7,8 @@
 //! `ocx-mirror package pipeline notify`. It is also uploaded as a GHA workflow artifact
 //! for post-run inspection.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Per-version status per D12 status table.
@@ -57,6 +59,10 @@ pub struct PlatformFailure {
     /// by the run-level `run_url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_url: Option<String>,
+    /// The exit code of the error that failed this platform, when it is not the
+    /// generic push failure (an `Sbom*` error carries 65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u8>,
 }
 
 /// A platform deliberately excluded for a version via a `broken` exclude entry.
@@ -88,6 +94,17 @@ pub struct LayerReuse {
     pub verified: usize,
 }
 
+/// Where an attested SBOM came from, in the order the push prefers
+/// them: the upstream's own, the `sbom.command` output, the mirror's minimal
+/// generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SbomSource {
+    Upstream,
+    Command,
+    Generated,
+}
+
 /// Per-version outcome in the run summary.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionSummary {
@@ -112,6 +129,11 @@ pub struct VersionSummary {
     /// field existed still parses). Zero for archive/binary mirrors.
     #[serde(default)]
     pub layer_reuse: LayerReuse,
+    /// Source of the SBOM attested per pushed platform slug. Empty, and
+    /// omitted from the JSON, for a spec without `sbom:`, so those summaries
+    /// stay byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sbom_sources: BTreeMap<String, SbomSource>,
 }
 
 /// Outcome of the single index announce a push run makes.
@@ -275,6 +297,7 @@ mod tests {
                 test_failures: vec![],
                 platforms_excluded: vec![],
                 layer_reuse: LayerReuse::default(),
+                sbom_sources: BTreeMap::new(),
             }],
             announce: None,
             any_red: false,
@@ -306,6 +329,7 @@ mod tests {
                         message: "arch -x86_64: binary not found".to_string(),
                     }],
                     job_url: None,
+                    exit_code: None,
                 }],
                 cascade_tags_written: vec!["3.28.5".to_string()],
                 test_failures: vec![TestFailure {
@@ -317,6 +341,7 @@ mod tests {
                 }],
                 platforms_excluded: vec![],
                 layer_reuse: LayerReuse::default(),
+                sbom_sources: BTreeMap::new(),
             }],
             announce: None,
             any_red: true,
@@ -443,6 +468,7 @@ mod tests {
             reason: "push_error".to_string(),
             failed_tests: vec![],
             job_url: None,
+            exit_code: None,
         };
         let value: serde_json::Value = serde_json::to_value(&pf).unwrap();
         assert!(
@@ -459,6 +485,7 @@ mod tests {
             reason: "test_failed".to_string(),
             failed_tests: vec![],
             job_url: Some(url.to_string()),
+            exit_code: None,
         };
         let value: serde_json::Value = serde_json::to_value(&pf).unwrap();
         assert_eq!(value["job_url"].as_str(), Some(url));

@@ -12,8 +12,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ocx_index::{OciIndex, OciIndexConfig};
 use ocx_oci::native::oci_client::errors::{OciEnvelope, OciError};
-use ocx_oci::{Descriptor, ImageIndex, ImageIndexEntry, ImageManifest};
+use ocx_oci::{ClientBuilder, Descriptor, ImageIndex, ImageIndexEntry, ImageManifest};
 
 use super::*;
 
@@ -339,10 +340,10 @@ fn an_empty_tag_map_yields_an_empty_plan() {
 #[test]
 fn every_image_index_descriptor_travels_including_the_platformless_ones() {
     let manifest = image_index(vec![
-        index_entry(&digest_of(1), 100, Some(platform("linux", "amd64"))),
+        index_entry(&digest_of(1), 100, Some(wire_platform("linux", "amd64"))),
         index_entry(&digest_of(2), 200, None),
         index_entry(&digest_of(3), 300, Some(platform("unknown", "unknown"))),
-        index_entry(&digest_of(4), 400, Some(platform("darwin", "arm64"))),
+        index_entry(&digest_of(4), 400, Some(wire_platform("darwin", "arm64"))),
     ]);
 
     let ChildReferences::Manifests(children) = child_references(&manifest).expect("a well-formed index") else {
@@ -599,6 +600,314 @@ async fn a_rate_limit_that_clears_is_retried_and_then_succeeds() {
 
     assert_eq!(result.expect("the second attempt succeeds"), "pushed");
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+// ── A write GHCR refuses intermittently ─────────────────────────────────────
+
+const GHCR_DENIAL: &str = r#"{"errors":[{"code":"DENIED","message":"permission_denied: write_package"}]}"#;
+
+fn write_refused(url: &str, message: &str) -> OciDistributionError {
+    OciDistributionError::ServerError {
+        code: 403,
+        url: url.to_string(),
+        message: message.to_string(),
+    }
+}
+
+const MANIFEST_URL: &str = "https://ghcr.io/v2/ns/pkg/manifests/sha256:0";
+const REPOSITORY: &str = "ghcr.io/ns/pkg";
+
+/// Drive `retry_write` over `outcomes` (one per attempt, the last repeated),
+/// returning the result, the attempts made and the WARN lines emitted.
+async fn drive_write(
+    max_retries: u32,
+    already_accepted: bool,
+    outcomes: Vec<Result<(), OciDistributionError>>,
+) -> (Result<(), OciDistributionError>, usize, Vec<String>) {
+    let accepted = std::sync::Mutex::new(HashSet::new());
+    if already_accepted {
+        accepted.lock().unwrap().insert(REPOSITORY.to_string());
+    }
+    let attempts = AtomicUsize::new(0);
+    let warnings = std::sync::Mutex::new(Vec::new());
+    let result = retry_write(
+        max_retries,
+        WriteScope {
+            accepted: &accepted,
+            repository: REPOSITORY,
+        },
+        "ghcr.io/ns/pkg:tag",
+        is_rate_limited,
+        |error| write_denial(error).is_some(),
+        |message| warnings.lock().unwrap().push(message.to_string()),
+        || {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            let outcome = match &outcomes[attempt.min(outcomes.len() - 1)] {
+                Ok(()) => Ok(()),
+                Err(OciDistributionError::ServerError { code, url, message }) => {
+                    Err(OciDistributionError::ServerError {
+                        code: *code,
+                        url: url.clone(),
+                        message: message.clone(),
+                    })
+                }
+                Err(_) => unreachable!("only server errors are scripted"),
+            };
+            async move { outcome }
+        },
+    )
+    .await;
+    (result, attempts.load(Ordering::SeqCst), warnings.into_inner().unwrap())
+}
+
+#[tokio::test]
+async fn a_refused_write_after_an_accepted_one_is_retried_and_announced() {
+    let (result, attempts, warnings) =
+        drive_write(3, true, vec![Err(write_refused(MANIFEST_URL, GHCR_DENIAL)), Ok(())]).await;
+
+    result.expect("the second attempt is accepted");
+    assert_eq!(attempts, 2);
+    assert_eq!(warnings.len(), 1, "one WARN line per retried write: {warnings:?}");
+    for needle in [REPOSITORY, "ghcr.io/ns/pkg:tag", "retry 1 of 3", "403"] {
+        assert!(warnings[0].contains(needle), "{needle} missing from {:?}", warnings[0]);
+    }
+}
+
+#[tokio::test]
+async fn the_first_write_of_a_run_that_is_refused_fails_at_once() {
+    let (result, attempts, warnings) = drive_write(3, false, vec![Err(write_refused(MANIFEST_URL, GHCR_DENIAL))]).await;
+
+    let error = result.expect_err("no earlier write proves the credential can write");
+    assert_eq!(attempts, 1, "no retry, no added delay");
+    assert!(warnings.is_empty());
+    assert!(
+        error.to_string().contains("permission_denied: write_package"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_destination_that_keeps_refusing_costs_max_retries_extra_attempts_and_keeps_its_message() {
+    let (result, attempts, warnings) = drive_write(2, true, vec![Err(write_refused(MANIFEST_URL, GHCR_DENIAL))]).await;
+
+    let error = result.expect_err("every attempt is refused");
+    assert_eq!(attempts, 3);
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(
+        error.to_string(),
+        write_refused(MANIFEST_URL, GHCR_DENIAL).to_string(),
+        "the final failure is the original answer, unchanged"
+    );
+}
+
+#[tokio::test]
+async fn a_403_with_another_body_is_never_retried() {
+    let (result, attempts, warnings) = drive_write(
+        3,
+        true,
+        vec![Err(write_refused(
+            MANIFEST_URL,
+            r#"{"errors":[{"code":"DENIED","message":"quota exceeded"}]}"#,
+        ))],
+    )
+    .await;
+
+    result.expect_err("a different refusal is a real one");
+    assert_eq!(attempts, 1);
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn only_the_finalising_blob_put_counts_as_a_refused_upload_write() {
+    let put = UploadFailure::Push(write_refused(
+        "https://ghcr.io/v2/ns/pkg/blobs/uploads/1?digest=sha256%3A0",
+        GHCR_DENIAL,
+    ));
+    let post = UploadFailure::Push(write_refused("https://ghcr.io/v2/ns/pkg/blobs/uploads/", GHCR_DENIAL));
+    assert!(put.is_refused_put());
+    assert!(!post.is_refused_put());
+}
+
+/// The blob the stub registry serves and accepts.
+const BLOB: &[u8] = b"blob-bytes";
+
+/// A loopback registry that answers every PUT (manifest or blob upload) from
+/// `script` (the last entry repeats), serves [`BLOB`] for a blob GET, opens an
+/// upload on POST (every upload answer carries a `Location`) and answers everything else with an empty 200. Returns its
+/// address and the count of PUTs seen.
+async fn stub_registry(script: Vec<(u16, &'static str)>) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let puts = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&puts);
+    let upload_location = format!("http://{address}/v2/ns/pkg/blobs/uploads/1");
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let (script, counter) = (script.clone(), Arc::clone(&counter));
+            let upload_location = upload_location.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the head, then the declared body, so the client never sees a reset.
+                let body_start = loop {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&request[..body_start]).to_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                while request.len() < body_start + length {
+                    let n = socket.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                let (status, body, location) = if head.starts_with("put ") {
+                    let seen = counter.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = script[seen.min(script.len() - 1)];
+                    (status, body.as_bytes(), format!("Location: {upload_location}\r\n"))
+                } else if head.starts_with("post ") {
+                    (202, &b""[..], format!("Location: {upload_location}\r\n"))
+                } else if head.starts_with("get ") && head.contains("/blobs/") {
+                    (200, BLOB, String::new())
+                } else {
+                    (200, &b"{}"[..], String::new())
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.write_all(body).await;
+            });
+        }
+    });
+    (address, puts)
+}
+
+/// Which destination write [`drive_write_against_stub`] exercises.
+#[derive(Clone, Copy)]
+enum StubWrite {
+    Manifest,
+    Blob,
+}
+
+/// Drive the real `push_manifest` or `upload` against a stub destination whose
+/// PUTs follow `script`, with the repository pre-accepted or not. Returns
+/// whether the write succeeded and how many PUTs reached the stub.
+async fn drive_write_against_stub(
+    write: StubWrite,
+    script: Vec<(u16, &'static str)>,
+    already_accepted: bool,
+) -> (bool, usize) {
+    let (address, puts) = stub_registry(script).await;
+    let client = native::Client::new(native::ClientConfig {
+        protocol: native::ClientProtocol::Http,
+        ..Default::default()
+    });
+    let reference: Reference = format!("{address}/ns/pkg:tag").parse().unwrap();
+    let source_client = ClientBuilder::new().build();
+    let context = CopyContext {
+        source_index: Index::from_remote(OciIndex::new(OciIndexConfig { client: source_client })),
+        source_client: client.clone(),
+        source_auth: ocx_oci::auth::Auth::new(),
+        destination_client: client.clone(),
+        blob_semaphore: Arc::new(Semaphore::new(1)),
+        max_retries: 2,
+        canonical_tags: false,
+        mounted_from: Arc::default(),
+        mount_warnings: Arc::default(),
+        destination_transport: ocx_oci::client::native_transport(client, ocx_oci::auth::Auth::new()),
+        referrer_destination: OnceCell::new(),
+        carried_referrers: Arc::default(),
+        accepted_writes: Arc::default(),
+    };
+    if already_accepted {
+        context
+            .accepted_writes
+            .lock()
+            .unwrap()
+            .insert(repository_key(&reference));
+    }
+    let result = match write {
+        StubWrite::Manifest => {
+            push_manifest(
+                &reference,
+                b"{}",
+                "application/vnd.oci.image.manifest.v1+json",
+                &context,
+                SubjectCarriage::Absent,
+            )
+            .await
+        }
+        StubWrite::Blob => {
+            let digest = sha256_of(BLOB);
+            upload(
+                &reference,
+                &reference,
+                &digest,
+                &digest.to_string(),
+                BLOB.len() as u64,
+                &context,
+            )
+            .await
+        }
+    };
+    (result.is_ok(), puts.load(Ordering::SeqCst))
+}
+
+/// The wiring of `retry_write` into `push_manifest` and `upload`, driven over a real client:
+/// the same intermittent refusal is retried for a repository that already took
+/// a write and is final for one that did not. Both body shapes the fork
+/// surfaces (an OCI envelope and free text) take the retry.
+#[tokio::test]
+async fn destination_writes_retry_a_write_denial_only_after_an_accepted_write() {
+    for write in [StubWrite::Manifest, StubWrite::Blob] {
+        for body in [GHCR_DENIAL, "permission_denied: write_package"] {
+            let script = vec![(403, body), (201, "")];
+            let retried = drive_write_against_stub(write, script.clone(), true).await;
+            assert_eq!(retried, (true, 2), "body: {body}");
+            let refused = drive_write_against_stub(write, script, false).await;
+            assert_eq!(refused, (false, 1), "body: {body}");
+        }
+    }
+}
+
+/// A 403 whose body parses as an OCI envelope reaches `write_denial` as a
+/// `RegistryError`, not a `ServerError`.
+#[test]
+fn a_registry_error_envelope_with_the_denial_message_is_a_write_denial() {
+    let denial = |message: &str| OciDistributionError::RegistryError {
+        status: 403,
+        envelope: OciEnvelope {
+            errors: vec![OciError {
+                code: OciErrorCode::Denied,
+                message: message.to_string(),
+                detail: serde_json::Value::Null,
+            }],
+        },
+        url: MANIFEST_URL.to_string(),
+    };
+    assert_eq!(
+        write_denial(&denial("permission_denied: write_package")),
+        Some(MANIFEST_URL)
+    );
+    assert_eq!(write_denial(&denial("quota exceeded")), None);
 }
 
 #[tokio::test]
@@ -1175,19 +1484,22 @@ fn the_destination_probe_never_reaches_for_the_mirror_rewriting_client() {
     );
 }
 
-/// A platform filter is correct for resolution and catastrophic for a mirror:
-/// the index travels verbatim, so a skipped child publishes an index
-/// referencing a manifest that was never copied.
+/// A platform filter publishing the upstream index verbatim would reference
+/// manifests that were never copied. The one predicate is
+/// `PlatformFilter::keeps_entry`, and a narrowed index is replaced, never pushed
+/// (`the_walk_pushes_a_narrowed_index_and_its_referrers_never`).
 #[test]
-fn the_copy_walk_applies_no_platform_predicate() {
+fn the_copy_walk_applies_one_platform_predicate() {
     let body = module_source_without_comments();
 
-    for forbidden in ["candidate_from_descriptor", "fetch_candidates", "from_image_index"] {
-        assert!(
-            !body.contains(forbidden),
-            "`{forbidden}` drops platform-less descriptors — a mirror filters nothing"
-        );
+    for forbidden in ["fetch_candidates", "from_image_index"] {
+        assert!(!body.contains(forbidden), "`{forbidden}` is not the copy's predicate");
     }
+    assert_eq!(
+        body.matches("candidate_from_descriptor").count(),
+        1,
+        "the descriptor predicate lives in `keeps_entry` alone"
+    );
 }
 
 /// Re-deriving the cascade computes a *different* one from the mirror's own
@@ -1580,5 +1892,130 @@ fn only_an_operator_named_host_is_credentialed() {
     assert!(
         !host_is_credentialed("ghcr.io", &allowed),
         "an unnamed host — the public ocx.sh → ghcr.io case — takes the anonymous path"
+    );
+}
+
+// ── platforms: (C-103) ──────────────────────────────────────────────────────
+
+fn only(platforms: &[&str]) -> PlatformFilter {
+    PlatformFilter::Only(platforms.iter().map(|value| value.parse().expect("platform")).collect())
+}
+
+fn entry_for(seed: u8, platform: Option<native::Platform>) -> ImageIndexEntry {
+    index_entry(&digest_of(seed), 10, platform)
+}
+
+/// A platform as the wire parses it, with `os`/`architecture` as known enums.
+fn wire_platform(os: &str, architecture: &str) -> native::Platform {
+    serde_json::from_value(serde_json::json!({ "os": os, "architecture": architecture })).expect("platform")
+}
+
+#[test]
+fn all_keeps_every_descriptor_including_the_platformless() {
+    assert!(PlatformFilter::All.keeps_entry(&entry_for(1, None)));
+    assert!(PlatformFilter::All.keeps_entry(&entry_for(2, Some(wire_platform("linux", "amd64")))));
+}
+
+#[test]
+fn only_keeps_a_descriptor_whose_platform_is_listed() {
+    let filter = only(&["linux/amd64", "linux/arm64"]);
+    assert!(filter.keeps_entry(&entry_for(1, Some(wire_platform("linux", "arm64")))));
+    assert!(!filter.keeps_entry(&entry_for(2, Some(wire_platform("darwin", "arm64")))));
+}
+
+#[test]
+fn only_drops_a_descriptor_without_a_platform_or_with_unknown_unknown() {
+    let filter = only(&["linux/amd64"]);
+    assert!(!filter.keeps_entry(&entry_for(1, None)));
+    assert!(!filter.keeps_entry(&entry_for(2, Some(platform("unknown", "unknown")))));
+}
+
+#[test]
+fn a_config_declares_its_platform_or_is_platform_agnostic() {
+    let declared = br#"{"os":"linux","architecture":"arm64","variant":"v8"}"#;
+    assert_eq!(config_platform(declared), "linux/arm64/v8".parse().expect("platform"));
+    assert_eq!(config_platform(br#"{"name":"cmake"}"#), Platform::Any);
+    assert_eq!(config_platform(b"not json"), Platform::Any);
+}
+
+#[test]
+fn the_walk_pushes_a_narrowed_index_and_its_referrers_never() {
+    let body = module_source_without_comments();
+    let walk = function_body(&body, "copy_manifest_tree_at");
+    let narrowed = walk
+        .find("if narrowed_index")
+        .expect("walk returns early for a narrowed index");
+    for call in [
+        "push_manifest(",
+        "push_canonical_tag(",
+        "copy_referrers(",
+        "copy_sidecars(",
+    ] {
+        let positions: Vec<_> = walk.match_indices(call).map(|(at, _)| at).collect();
+        assert!(!positions.is_empty(), "walk calls {call}, or this guard tests nothing");
+        assert!(
+            positions.iter().all(|at| narrowed < *at),
+            "the early return must precede every {call}"
+        );
+    }
+}
+
+#[test]
+fn a_digest_addressed_subset_index_is_pushed_by_its_own_digest() {
+    let upstream = digest_of(1);
+    let new_index = digest_of(2);
+    let by_digest = Reference::with_digest("dest.test".into(), "mirror/pkg".into(), upstream.to_string());
+    assert_eq!(
+        subset_index_target(&by_digest, &new_index),
+        Reference::with_digest("dest.test".into(), "mirror/pkg".into(), new_index.to_string())
+    );
+}
+
+#[test]
+fn a_tag_addressed_subset_index_is_pushed_under_its_tag() {
+    let by_tag = Reference::with_tag("dest.test".into(), "mirror/pkg".into(), "1.0".into());
+    assert_eq!(subset_index_target(&by_tag, &digest_of(2)), by_tag);
+}
+
+#[test]
+fn a_platformless_top_level_descriptor_is_dropped_under_only() {
+    let kept = digest_of(1);
+    let bare = digest_of(2);
+    let manifest = image_index(vec![
+        index_entry(&kept, 10, Some(wire_platform("linux", "amd64"))),
+        index_entry(&bare, 10, None),
+    ]);
+    let children = narrowed_children(&manifest, &only(&["linux/amd64"])).expect("narrow");
+    assert_eq!(children, Some(vec![(kept, 10)]));
+}
+
+#[test]
+fn a_platformless_nested_index_child_is_dropped_under_only_so_it_is_not_walked() {
+    let kept = digest_of(1);
+    let nested = digest_of(2);
+    let mut nested_entry = index_entry(&nested, 10, None);
+    nested_entry.media_type = "application/vnd.oci.image.index.v1+json".to_string();
+    let manifest = image_index(vec![
+        index_entry(&kept, 10, Some(wire_platform("linux", "amd64"))),
+        nested_entry,
+    ]);
+    let children = narrowed_children(&manifest, &only(&["linux/amd64"])).expect("narrow");
+    assert_eq!(children, Some(vec![(kept, 10)]));
+}
+
+#[test]
+fn an_unnarrowed_index_or_a_filter_of_all_yields_no_narrowing() {
+    let all_match = image_index(vec![index_entry(
+        &digest_of(1),
+        10,
+        Some(wire_platform("linux", "amd64")),
+    )]);
+    assert_eq!(
+        narrowed_children(&all_match, &only(&["linux/amd64"])).expect("narrow"),
+        None
+    );
+    assert_eq!(
+        narrowed_children(&all_match, &PlatformFilter::All).expect("narrow"),
+        None
     );
 }

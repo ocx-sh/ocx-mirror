@@ -109,12 +109,15 @@ concurrency:
     let rt = tokio::runtime::Runtime::new().unwrap();
     let result = rt.block_on(invoke_push(
         &spec,
-        "linux/amd64",
-        "ocx.sh/minimal:1.0.0",
-        &dir.join("bundle-1.0.0-linux_amd64.tar.xz"),
         &std::collections::BTreeMap::new(),
-        false,
         None,
+        PushJob {
+            platform: "linux/amd64",
+            target_ref: "ocx.sh/minimal:1.0.0",
+            bundle_path: &dir.join("bundle-1.0.0-linux_amd64.tar.xz"),
+            cascade: false,
+            sbom: None,
+        },
     ));
     // SAFETY: cleanup so neighbouring tests don't inherit the pin.
     unsafe { std::env::remove_var("OCX_BINARY_PIN") };

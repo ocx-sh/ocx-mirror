@@ -1,3 +1,5 @@
+<!-- doc_type: reference -->
+
 # CLI Reference
 
 `ocx-mirror` mirrors upstream binary releases into OCI registries. Package-mirroring commands live under the `package` namespace and take a [`mirror.yml`][ref-mirror-yml] spec: `package sync`, `package check`, and `package validate` form the local loop, while the `package pipeline` family implements the generated CI pipeline job by job. `schema` and [`version`](#version) are top-level utilities. A sibling `registry` namespace mirrors a whole upstream index into a corporate registry instead of one tool at a time — [`registry sync`](#registry-sync) takes a [`registry.yml`][ref-registry-yml] spec. A third `dist` namespace mirrors the bootstrap layer — ocx's own release archives and the `dist.json` manifest naming them — into a generic HTTP store rather than a registry; [`dist sync`](#dist-sync) takes a [`dist.yml`][ref-dist-yml] spec.
@@ -34,6 +36,8 @@ ocx-mirror package sync <SPEC> [OPTIONS]
 | `--latest` | off | Only mirror the highest version. Applied after all other filters. |
 | `--fail-fast` | off | Stop on first failure instead of continuing |
 | `--format <FMT>` | `plain` | Output format: `plain` (table + summary) or `json` |
+
+With an [`sbom:`][spec-sbom] block, the sync attests one SBOM per pushed platform, in the order the block describes. It runs `sbom.command` in-process, for each platform with no upstream SBOM, before the push. The command runs with the operator's own trust. The environment filter [described for the command][spec-sbom-command] keeps the sync host's secrets out of its environment, but not from another process of the same user. An ambiguous upstream SBOM skips that version, and the sync exits 1 unless the version is already published.
 
 ## `package check` {#check}
 
@@ -117,10 +121,31 @@ ocx-mirror package pipeline generate ci [OPTIONS]
 | `--check` | off | Verify generated files are up to date; exit 65 on drift |
 | `--format <FMT>` | — | Output format for diagnostics (`plain`, `json`) |
 
-Rendering is idempotent, and does not depend on the order repeated `--spec` flags are given in. Specs with hardcoded webhook URLs or an empty `tests:` list are rejected with exit 64 before any file is written — as are two specs sharing one directory, and a spec that does not resolve under `--repo-root` (see [Multi-spec repositories][ref-multi-spec]).
+Rendering is idempotent, and does not depend on the order repeated `--spec` flags are given in. Specs with hardcoded webhook URLs or an empty `tests:` list are rejected with exit 64 before any file is written — as are two specs sharing one directory, a spec that does not resolve under `--repo-root`, and a spec path (relative to `--repo-root`) with a character outside `[A-Za-z0-9._@+/-]` or a first character `-`, since generated workflows spell it unquoted in shell commands and file names (see [Multi-spec repositories][ref-multi-spec]).
 
 !!! warning "Do not let a bot bump versions inside generated workflows"
     The mirror repository owns its *action* pins — the drift guard normalises `uses: owner/action@<ref>` away before comparing, so a Renovate or Dependabot digest bump on a generated workflow stays green. Nothing else in those files is bot-editable. In particular the `ocx` version each workflow pins (the `version:` input to `setup-ocx`, and the release the container test legs download) comes from the renderer, so an in-place bump makes the committed file differ from what the spec renders and the drift guard fails with exit 65. Exclude generated workflows from any such rule and update the version by bumping `ocx-mirror` and re-running `generate ci`.
+
+#### With `sbom:` {#pipeline-generate-ci-sbom}
+
+A spec with an [`sbom:`][spec-sbom] block renders more. A spec without one renders the same files as before.
+
+| Addition | Rendered when | Behavior |
+|----------|---------------|----------|
+| Hardened jobs | `sbom:` is set | A top-level `permissions: {}`, and an explicit `permissions:` block on every job. Checkouts do not persist their credential. The `setup-ocx` cache is off in `discover`, `test`, `push` and `notify`, and in `prepare` when `sbom.command` is set |
+| `--plan plan.json` on the push step | `sbom:` is set | The push job downloads the `plan` artifact. The plan names each platform's upstream SBOM |
+| `sbom` job | `sbom.command` is set | Needs `discover` and `prepare`, runs the [`pipeline sbom`](#pipeline-sbom) bundle form per version with `permissions: contents: read`, no secrets and no `id-token`, and uploads artifact `sbom-<version>` for one day |
+| `--sbom-dir` on the push step | `sbom.command` is set | The `push` job needs `sbom`. It downloads each `sbom-<version>` by exact name with `gh run download`, which needs `actions: read`, into `.artifacts/sbom/<version>/`. It passes `--sbom-dir .artifacts/sbom`. It downloads the bundles by exact name too |
+| `mode`, `tags`, `dry_run` dispatch inputs | `sbom:` is set | `mode` is `mirror` (default) or `backfill`. `tags` is a comma-separated list, empty meaning every tag the target holds. `dry_run` defaults to `true` |
+| `backfill-pull` job | `sbom.command` is set | Runs only on `workflow_dispatch` with `mode: backfill`. Holds the registry credential and runs no fetched code. Permissions are `contents: read`, plus `packages: read` for a GHCR target. It runs `pipeline sbom --pull-only` and uploads the pulled packages as `sbom-backfill-content` |
+| `backfill-sbom` job | `sbom.command` is set | Needs `backfill-pull`. Runs `sbom.command` over the pulled packages with `permissions: contents: read`, no secret and no registry login. It uploads `sbom-backfill` |
+| `backfill` job | `sbom:` is set | Same dispatch condition, in environment `backfill`, and `needs: [backfill-sbom]` when that job exists. Runs [`pipeline sign`](#pipeline-sign) with `--tags`, and with `--sbom-dir` when `sbom.command` is set. Permissions are `contents: read`, `packages: write` for a GHCR target, and `id-token: write` under `keyless:` signing. It does not get the push job's `actions`, `checks` or `pull-requests` scopes |
+
+Every other job gains the guard `inputs.mode != 'backfill'`, parenthesised around its existing condition, so a backfill dispatch runs only the backfill jobs. A scheduled or push-triggered run evaluates `inputs.mode` to empty and never reaches a backfill job. The `tags` input reaches a `run:` step only through `env:`, never interpolated into the script. `dry_run: true` reports what a backfill would attest and writes nothing.
+
+The `backfill-pull` and `backfill-sbom` jobs time out after 360 minutes, because the renderer cannot know how many tags the target holds. The per-command `timeout_seconds` bounds each run of the command.
+
+A spec with `sbom:` and no `command` renders no `sbom` or `backfill-sbom` job. The push still attests upstream or minimal SBOMs.
 
 ### `package pipeline plan` {#pipeline-plan}
 
@@ -211,11 +236,58 @@ ocx-mirror package pipeline push --bundles-dir <DIR> --junit-dir <DIR> --write-s
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--spec <PATH>` | `./mirror.yml` | Path to the mirror spec file |
-| `--bundles-dir <DIR>` | required | Directory containing `bundle-{V}-{platform_slug}.tar.xz` files |
+| `--bundles-dir <DIR>` | required | Flat directory of `bundle-{V}-{platform_slug}.tar.xz` files, each with its sidecars `bundle-{V}-{platform_slug}-metadata.json` and, when the asset digest is recorded, `bundle-{V}-{platform_slug}.asset-sha256.json`. `prepare --work-dir` writes a nested `{V}/{platform_slug}/bundle.tar.xz` tree instead: flatten it as the generated workflow does, or download its artifact |
 | `--junit-dir <DIR>` | required | Directory containing `junit-{V}-{platform_slug}-{container_id}.xml` files |
 | `--write-summary <PATH>` | required | Path to write the `run-summary.json` output file |
+| `--sbom-dir <DIR>` | unset | Directory of [`pipeline sbom`](#pipeline-sbom) outputs, `<DIR>/<version>/<os>-<arch>.cdx.json`. Read only when the spec names `sbom.command` |
+| `--plan <FILE>` | unset | The `plan.json` the run resolved. It names each platform's upstream SBOM and downloaded asset. Required for a spec with an [`sbom:`][spec-sbom] block |
+
+With an [`sbom:`][spec-sbom] block, the push attests one SBOM per published (version, platform) with the spec's `sign:` signer. The source order is the upstream's own, then the `--sbom-dir` file, then the minimal generated document. A CycloneDX document is attached with `ocx package push --sign --sbom`. An SPDX one is attested after the push with `ocx package attest`. A spec with `sbom:` and no `--plan` exits 64, because without the plan a version with an upstream SBOM would get a generated one.
+
+`--sbom-dir` is read as untrusted input. The platform is written with `/` as `-` (`linux-amd64`, `linux-amd64+libc.musl`), and `+` in a version becomes `_`. Only the directory of a version this push publishes is read. Symlinks and non-regular files are refused, and so is a file over 15 MiB, before parsing.
+
+A spec with `sbom.command` and no `--sbom-dir` file for a pushed platform, where the upstream has no SBOM, fails that platform before its push. `run-summary.json` records the failure with exit code 65 and the slug `sbom_command_failed`. The process exit follows the push's own rules, below. The other SBOM failures are recorded the same way, each with exit code 65:
+
+| Slug | Meaning |
+|------|---------|
+| `sbom_invalid` | An SBOM document is not valid CycloneDX or SPDX JSON. |
+| `sbom_too_large` | An SBOM document is over its size cap. |
+| `sbom_digest_mismatch` | A fetched SBOM does not match its declared digest. |
+| `sbom_ambiguous` | More than one SBOM candidate matches where exactly one is required. |
+| `sbom_spdx_ocx_dependencies` | An SPDX SBOM was asked to take OCX dependencies, which only a CycloneDX document can merge. |
+
+The summary also records `sbom_sources` per version.
 
 Exits 0 even when some versions fail — the summary records per-version outcomes. Exits 69 on registry unreachability mid-push, 74 on I/O failure reading JUnit/bundles or writing the summary. A transient push failure (exit 75) is retried with capped, jittered exponential backoff up to `concurrency.max_retries`, each attempt bounded by a timeout — see [`concurrency`][spec-concurrency] for the full policy.
+
+### `package pipeline sbom` {#pipeline-sbom}
+
+Run the spec's [`sbom.command`][spec-sbom-command] and write one CycloneDX document per (version, platform). The command contract, its environment and the failure cases are documented under [`sbom`][spec-sbom].
+
+```sh
+ocx-mirror package pipeline sbom [OPTIONS]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--spec <PATH>` | `./mirror.yml` | Path to the mirror spec file |
+| `--bundles-dir <DIR>` | unset | Flat directory of `bundle-<version>-<platform_slug>.tar.xz` archives, as in [`pipeline push`](#pipeline-push); PyPI sources also read `<version>/env-manifest.json`. The nested `prepare --work-dir` tree is not read. Needs `--out-dir` |
+| `--out-dir <DIR>` | unset | Directory the documents are written to, `<version>/<os>-<arch>.cdx.json` |
+| `--version <V>` | all | Only this version's bundles. Needs `--bundles-dir` |
+| `--plan <FILE>` | unset | Plan naming the platforms that already have an upstream SBOM. Needs `--bundles-dir` |
+| `--pull-only` | off | Pull the target's packages into `--content-dir` and run no command. Needs `--content-dir` |
+| `--tags <T,T…>` | every tag | Tags to pull, comma separated. Every tag the target holds when absent. Needs `--pull-only` |
+| `--content-dir <DIR>` | unset | Pulled packages, `<tag>/<platform>/`, for the backfill forms |
+
+Exactly one of three forms is accepted. Any other combination exits 64.
+
+| Form | Flags | Runs with | Effect |
+|------|-------|-----------|--------|
+| Bundles | `--bundles-dir` and `--out-dir`, optionally `--version` and `--plan` | No registry credentials | Runs the command for every bundle whose platform has no upstream SBOM in the plan. This is the generated `sbom` job |
+| Pull | `--pull-only` and `--content-dir`, optionally `--tags` | Registry credentials | Pulls the packages with `ocx package pull`. Backfill step 1. Runs no command |
+| Content | `--content-dir` and `--out-dir` | No registry credentials | Runs the command over the pulled tree. Backfill step 2 |
+
+Every tag is validated against the OCI tag grammar before use. The verb exits 0 when every command succeeded. It exits 65 with one line per failure otherwise, and 64 when the spec names no `sbom.command`. The bundles form also exits 65 when it finds no bundle at all for the selection (none in `--bundles-dir`, or none for `--version`); the message names the directory, the version filter and the expected `bundle-<version>-<platform>.tar.xz` pattern. A bundle skipped because the plan names an upstream SBOM still counts as found.
 
 ### `package pipeline notify` {#pipeline-notify}
 
@@ -326,7 +398,7 @@ Omitting `--version`, `--min-version`, and `--max-version` all at once patches e
 
 Sign every published subject in the target repository that does not already carry a signature: filter first (a pure listing pass, no cryptographic verification), then sign each unsigned subject with `ocx package sign`, narrowing to a platform manifest with `-p <platform>`. Subjects are grouped by digest, so a cascade collapsing five tags onto one index is one subject, and a tag resolving to a bare manifest is itself that subject. Repeatable and convergent — a re-run signs nothing a previous run already signed. Needs a [`sign:`][spec-sign] block on the spec.
 
-No generated workflow renders this command in v1: run it by hand, or add it to the operator's own job with the four-line snippet below.
+Without an [`sbom:`][spec-sbom] block, no generated workflow renders this command. Run it by hand, or add it to your own job with the four-line snippet below. With `sbom:`, the generated `backfill` job runs it, as [`generate ci`](#pipeline-generate-ci-sbom) describes.
 
 ```sh
 ocx-mirror package pipeline sign [SPEC] [OPTIONS]
@@ -340,6 +412,8 @@ ocx-mirror package pipeline sign [SPEC] [OPTIONS]
 | `--identity <SAN>` | unset | Count only signatures whose certificate identity is this exact value |
 | `--issuer <URL>` | unset | Count only signatures whose certificate OIDC issuer is this exact value |
 | `--format <FMT>` | `plain` | Output format: `plain` (table + summary) or `json` |
+| `--tags <T,T…>` | every tag | Restrict the run to these tags. Applies to signing and to SBOM backfill |
+| `--sbom-dir <DIR>` | unset | Directory of [`pipeline sbom`](#pipeline-sbom) outputs used by the SBOM backfill, `<DIR>/<tag>/<os>-<arch>.cdx.json`. Ignored with a warning when the spec has no `sbom:` block |
 
 **Skip rule.** A subject already carrying an existing signature candidate — a signature-typed referrer, the `sha256-<hex>` fallback-index entry of that type, or a `sha256-<hex>.sig` cosign sidecar; attestations (`.att`) and SBOMs (`.sbom`) are not signatures and do not count — is skipped by default. Presence alone decides that default skip: no certificate chain is built and no Rekor entry or trust policy is consulted.
 
@@ -376,6 +450,16 @@ Five rules make the narrowing unambiguous:
 
 Every row carries `tag`, `platform` (`null` for the index itself), `status` and `subject`. The other three are conditional: `discovery` names how an existing signature was found and so appears only on an `already_signed` skip, `reason` only on a skip, and `error` only on a failure.
 
+**SBOM backfill.** With an [`sbom:`][spec-sbom] block, the verb also lists, per target (tag, platform), whether an SBOM attestation exists. The predicate types are `https://cyclonedx.org/bom` and `https://spdx.dev/Document`. For each missing one it produces an SBOM in the push's source order and attests it.
+
+1. The upstream's own, re-resolved by discovery for that tag's version. A PyPI source has none. A refused SBOM reference fails that version's rows with exit 65 and never falls through. Two different upstream documents for one tag and platform fail that platform's rows the same way. Under `build_timestamp: datetime` or `date` the match ignores the build part of the published tag. Under `none` it matches the exact tag.
+2. The `--sbom-dir` file.
+3. The minimal generated document, carrying the target manifest digest.
+
+The run converges: a re-run attests nothing new. `--force` adds another attestation, as it adds another signature. `--dry-run` reports and writes nothing.
+
+The `--format json` report gains the counters `sboms_attested` and `sboms_present`, absent and not zero without `sbom:`. The plain report adds one line per planned SBOM and a closing line, `N sboms attested, N present, N would attest, N failed`. A failed attestation counts toward the exit code like a failed signature.
+
 **Interrupting a run.** `SIGINT` (Ctrl-C) drains the batch rather than killing it: no further subject is attempted, the one in flight is abandoned, and every subject the pass never reached is reported `skipped` with `"reason": "cancelled"` so the report still accounts for all of them. `summary.status` is then `cancelled` — distinct from `partial_failure`, which means subjects actually failed. The exit code still reflects the worst failure the run did reach, so an interrupted pass that hit no failures exits 0 — stderr therefore carries a `warning: interrupted — N of M subjects were never attempted` line, so a run that stopped early is visible without parsing the envelope. Re-running is safe and signs only what is still unsigned.
 
 The backfill runs as its own GitLab job, separate from push — a push job
@@ -408,8 +492,29 @@ ocx-mirror registry sync [SPEC] [OPTIONS]
 | `--dry-run` | off | Report what would be copied, and how many bytes, without copying or writing anything — the cache digest included |
 | `--fail-fast` | off | Stop at the first per-package failure, overriding the spec's [`on_error:`][spec-on-error] |
 | `--repair-catalog` | off | Re-derive `c/index.json` from the root documents already on disk. Wholesale — covers every root under `p/`, including ones the current filter excludes |
-| `--cache-dir <DIR>` | `${XDG_CACHE_HOME:-~/.cache}/ocx-mirror` | Directory for the source-catalog digest and the index lock files. Never inside `output:` |
+| `--adopt-served-index[=<DIGEST>]` | off | Record the `c/index.json` each mirror-signed source serves now as the mirror's own, then stop. Nothing is copied, signed or rebuilt, and no registry is contacted. Without a value it adopts only where no served-index record exists. With `<DIGEST>` (`sha256:` of the served catalog, repeatable) it adopts exactly the sources serving a named digest, whatever their record, and leaves the rest as `not_named`. With `--dry-run` it reports the digest and writes nothing. Cannot be combined with `--repair-catalog`. Refusals exit 78 (`adopt_served_index_refused`: no `index_sign`, a verbatim source) or 65 (`served_index_unrecognized`: the served tree cannot be adopted as it is). See [Mirror-signed mode](./registry-yml.md#mirror-signed) |
+| `--cache-dir <DIR>` | `${XDG_CACHE_HOME:-~/.cache}/ocx-mirror` | Directory for the source-catalog digest, the rollback mark, the served-catalog record of a mirror-signed source, the run lock and the index lock files. Never inside `output:` |
 | `--format <FMT>` | `plain` | Output format: `plain` (table + summary) or `json` |
+
+### Index outcomes {#registry-sync-index}
+
+Each source reports two index values: what the upstream check found and what the source serves after the run. Which served index a run produces is decided by the rule in [The served index][ref-served-index], and is not repeated here.
+
+| Report field | Values |
+|--------------|--------|
+| `upstream_index` | `verified`, `unsigned`, `unchecked_present`, `unchecked_absent`, `unreachable`, or `refuted` carrying the failure's `code` and `slug` |
+| `served_index` | `verbatim`, `mirror_signed`, `derived_unsigned`, `refused` (decided before any write, the served tree is as it was), `unchanged` (nothing was written; when the run removed the served signature, `derived_unsigned` instead). A `subset_selects_nothing` failure after `unsigned_index: true` removed a served signature reports `derived_unsigned` |
+| `served_index_adoption` | Only under `--adopt-served-index`: `outcome` (`adopted`, `would_adopt`, `already_recognized`, `not_named`, `nothing_served`) and the served catalog's `digest`, absent for `nothing_served` |
+| `failure`, `failure_detail` | A source-level failure's exit code and slug, and its message |
+| `tags_skipped`, `excluded` | Per package, the tags a `platforms` subset skipped. In `counters`, the packages a subset excluded. Both are absent at zero |
+
+`refuted` and `unreachable` can end a successful run with a warning, where the output is derived unsigned. Per package, `resigned` is `true` when its platform manifests were re-signed, and a failed package carries its own `failure` code and slug. The plain output prints one line per source, `upstream index <value>, served index <value>`, and a failed source prints `failed (<slug>, exit <code>)` with the message. A source that fails at source level writes nothing to the registry or the served tree.
+
+A `tags` or `platforms` subset that selects nothing is reported by outcome. A package left with no tag is `excluded`, or fails with `subset_selects_nothing` (78) when the upstream offers the wanted os and architecture and only `os.features` or the variant differ. A package left with no tag writes nothing in either case. A source with `tags` or `platforms` where no package copied or was current fails with `subset_selects_nothing`. Such a source writes nothing either, except that when `unsigned_index: true` already removed the served signature in that run, its `served_index` reports `derived_unsigned`. The summary line appends `, N excluded` only when N is above zero. See [`tags` and `platforms`][ref-subsets].
+
+**Per package versus per process.** Each failing package records its own code and slug in the `--format json` report. The process exits with the code of the first failure under `on_error: fail_fast` or `--fail-fast`, after the report is printed. A failure without a slug, such as a digest mismatch, has no code of its own and exits 1. Under `on_error: continue` it exits 1 when any package or source failed, and the report holds each code.
+
+A source-level refusal decided before any copy follows the same rule. The codes are listed under [Exit codes of the served index][ref-served-exit].
 
 Full field reference — [`registry.yml`][ref-registry-yml].
 
@@ -448,18 +553,18 @@ Codes align with BSD `sysexits.h`, shared with the `ocx` CLI. A code names the c
 | Code | Meaning | Raised by |
 |------|---------|-----------|
 | 0 | Success | — |
-| 1 | Pipeline execution failure (download, push, verify, republish, a cascade repair that could not run at all, or a failed post-patch / post-repair announce); for `registry sync`, one or more packages failed to copy (digest mismatch, malformed manifest, a rejected push, source content missing, or a package document naming a README or logo the source tree does not serve) — reported per package in the summary, the run continues per `on_error`; for `dist sync`, an `upload.identity` environment variable was unset or empty, one or more archives failed to download or verify, two releases rendered to the same `publish.layout` path, `select:` left no release at all, an upstream installer lacks a placeholder `publish.installers` fills, or an upload was rejected — no manifest is published in any of those cases | `sync`, `prepare`, `push`, `pipeline patch`, `pipeline cascade`, `pipeline sign`, `registry sync`, `dist sync` |
-| 64 | Usage error: hardcoded webhook URL, empty `tests:`, ambiguous shell, no `announce:` block, two specs sharing one directory, a spec outside `--repo-root`, an unparseable `--version`/`--min-version`/`--max-version`, a `--version` the registry does not publish or that names a cascade alias, or a credential-shaped key or malformed `sign:` block anywhere in `mirror.yml` (see the [`sign:`][spec-sign] shape rules); for `registry sync`, the same credential rule plus a missing or wrong `kind:`, or `sources[].index` carrying userinfo; the same three rules apply to `dist.yml` under `dist sync`, plus, for `dist sync`, an unknown or half-configured `OCX_AUTH_<slug>_TYPE` on the manifest or installer fetch | `sync`, `validate`, `pipeline generate ci`, `pipeline announce`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync` |
-| 65 | Data error: for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` reference names a file over 64 KiB or one that is not UTF-8; spec validation failed, renderer drift (`--check`) — including a generated workflow left behind by a spec dropped from `--spec` — JUnit/plan/run-summary malformed, cascade findings remain; for `registry sync`, `registry.yml` validation failed (bad `target`/`destination`/`as:`/glob syntax, duplicate `as:`, a missing `{registry}` placeholder with more than one source, an expanded destination that fails the OCI grammar or collides with another package) or a source declared an index `format_version` newer than this build supports; for `dist sync`, `dist.yml` validation failed (empty `output`, a plaintext or userinfo-bearing `source`/`publish.base_url`, an unknown `publish.layout` placeholder, an invalid `publish.installers` template, a site value carrying a single quote, an installer path colliding with another path, an `Authorization` entry in `upload.headers`) or the upstream manifest declared a `schema` newer than this build supports; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names a file that is not a certificate bundle | all |
-| 69 | Upstream source or target registry unreachable; Discord 5xx / timeout; for `registry sync`, a source's index tree could not be fetched (unreachable, an unparseable or hostless base URL, or a host refused by the SSRF floor), a root's `repository` pointer was unparseable or SSRF-refused, or the destination registry answered a blob-presence probe without a definite yes or no, aborting the whole run; for `dist sync`, the upstream `dist.json` could not be fetched or parsed, or its body exceeded the 8 MiB cap, or an upstream installer or a `publish.installers` site value could not be fetched or read | `sync`, `check`, `plan`, `push`, `notify`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync` |
-| 74 | I/O error: template render or file write failure; for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` or `env://` reference has nothing to read; for `registry sync`, a local write into the served index tree failed (root document, `c/index.json`, `config.json`, a dispatch object, a README/logo object or its removal, or `--repair-catalog`); for `dist sync`, a write into `output:` failed (an archive, `dist.json`, or a snapshot); for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names an unreadable file | `pipeline generate ci`, `push`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
+| 1 | Pipeline execution failure (download, push, verify, republish, a cascade repair that could not run at all, or a failed post-patch / post-repair announce); for `registry sync`, one or more packages or sources failed under `on_error: continue`, a verbatim run did not copy every package, `ocx index sign` failed for a mirror-signed source, or a package failed to copy (digest mismatch, malformed manifest, a rejected push, source content missing, or a package document naming a README or logo the source tree does not serve) — each package's own code is in the report and the run continues per `on_error`; for `dist sync`, an `upload.identity` environment variable was unset or empty, one or more archives failed to download or verify, two releases rendered to the same `publish.layout` path, `select:` left no release at all, an upstream installer lacks a placeholder `publish.installers` fills, or an upload was rejected — no manifest is published in any of those cases | `sync`, `prepare`, `push`, `pipeline patch`, `pipeline cascade`, `pipeline sign`, `registry sync`, `dist sync` |
+| 64 | Usage error: hardcoded webhook URL, empty `tests:`, ambiguous shell, no `announce:` block, two specs sharing one directory, a spec outside `--repo-root`, an unparseable `--version`/`--min-version`/`--max-version`, a `--version` the registry does not publish or that names a cascade alias, or a credential-shaped key or malformed `sign:` block anywhere in `mirror.yml` (see the [`sign:`][spec-sign] shape rules); for `registry sync`, the same credential rule plus a missing or wrong `kind:`, or `sources[].index` carrying userinfo; the same three rules apply to `dist.yml` under `dist sync`, plus, for `dist sync`, an unknown or half-configured `OCX_AUTH_<slug>_TYPE` on the manifest or installer fetch; for `pipeline sbom`, a spec with no `sbom.command`, a `--tags` value outside the OCI tag grammar, or flags that fit none of its three forms | `sync`, `validate`, `pipeline generate ci`, `pipeline announce`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline sbom` |
+| 65 | Data error: for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` reference names a file over 64 KiB or one that is not UTF-8; spec validation failed, renderer drift (`--check`) — including a generated workflow left behind by a spec dropped from `--spec` — JUnit/plan/run-summary malformed, cascade findings remain; for `registry sync`, `registry.yml` validation failed (bad `target`/`destination`/`as:`/glob syntax, duplicate `as:`, a missing `{registry}` placeholder with more than one source, an expanded destination that fails the OCI grammar or collides with another package) or a source declared an index `format_version` newer than this build supports; for `dist sync`, `dist.yml` validation failed (empty `output`, a plaintext or userinfo-bearing `source`/`publish.base_url`, an unknown `publish.layout` placeholder, an invalid `publish.installers` template, a site value carrying a single quote, an installer path colliding with another path, an `Authorization` entry in `upload.headers`) or the upstream manifest declared a `schema` newer than this build supports; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names a file that is not a certificate bundle; for SBOMs, an invalid SBOM, one over 15 MiB, a digest mismatch, two candidates where one is required, a failed, timed-out or output-less `sbom.command`, a missing `--sbom-dir` file for a platform that needs one, or an upstream SPDX document for a package with OCX dependencies; in `mirror.yml`, an `sbom:` block without `sign:` or another key the load-time checks refuse; for `registry sync`, a `registry.yml` key the load-time checks refuse, and the served-index codes in [Exit codes of the served index][ref-served-exit] | all |
+| 69 | Upstream source or target registry unreachable; Discord 5xx / timeout; for `registry sync`, a source's index tree could not be fetched (unreachable, an unparseable or hostless base URL, or a host refused by the SSRF floor), a root's `repository` pointer was unparseable or SSRF-refused, or the destination registry answered a blob-presence probe without a definite yes or no, aborting the whole run; for the upstream SBOM of a version, a refused host, a failed transfer or a non-success status; for `dist sync`, the upstream `dist.json` could not be fetched or parsed, or its body exceeded the 8 MiB cap, or an upstream installer or a `publish.installers` site value could not be fetched or read; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `sync`, `check`, `plan`, `push`, `notify`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline sbom` |
+| 74 | I/O error: template render or file write failure; for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` or `env://` reference has nothing to read; for `registry sync`, a local write into the served index tree failed (root document, `c/index.json`, `config.json`, a dispatch object, a README/logo object or its removal, or `--repair-catalog`), the served tree could not be read to learn whether it is signed (the check fails closed), or staging or swapping the new tree failed; for `dist sync`, a write into `output:` failed (an archive, `dist.json`, or a snapshot); for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names an unreadable file | `pipeline generate ci`, `push`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
 | 75 | Transient failure, retried automatically with capped, jittered backoff and surfaced only once retries are exhausted — either a plain registry push retry (see [`pipeline push`](#pipeline-push)) or a signing child's (`ocx package push --sign` / `ocx package sign`) transient failure, a transparency-log (Rekor) outage included — carried through unchanged from the `ocx` child's own classified exit | `sync`, `push`, `pipeline patch`, `pipeline sign` |
-| 77 | Discord 401/403 — webhook secret likely rotated; also a permission refusal during signing, carried through unchanged from the `ocx` child | `pipeline notify`, `sync`, `push`, `pipeline patch`, `pipeline sign` |
-| 78 | Config error during signing — carried through unchanged from the `ocx` child's own classified exit; also, for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` reference the grammar refuses; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` holds inline text that is not a certificate bundle | `sync`, `push`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
-| 79 | Spec file not found | all |
+| 77 | Discord 401/403 — webhook secret likely rotated; also a permission refusal during signing, carried through unchanged from the `ocx` child; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `pipeline notify`, `sync`, `push`, `pipeline patch`, `pipeline sign` |
+| 78 | Config error during signing — carried through unchanged from the `ocx` child's own classified exit; also, for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` reference the grammar refuses; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` holds inline text that is not a certificate bundle; for `registry sync`, `--adopt-served-index` with no `index_sign` or with a verbatim source (`adopt_served_index_refused`), and see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
+| 79 | Spec file not found; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | all |
 | 80 | Authentication failure during signing — carried through unchanged from the `ocx` child's own classified exit | `sync`, `push`, `pipeline patch`, `pipeline sign` |
-| 81 | Policy block during signing — a signing offline-refusal (`--offline`) or another local safeguard, carried through unchanged from the `ocx` child; loosen the flag or pass `--force` where `ocx` offers it | `sync`, `push`, `pipeline patch`, `pipeline sign` |
-| 82 | Unsupported during signing — the destination has no Referrers API and the fallback index was refused, or a `sign.key` reference used one of the five KMS schemes (`awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`, `k8s://`) that `ocx` does not implement; never retried, carried through unchanged from the `ocx` child | `sync`, `push`, `pipeline patch`, `pipeline sign` |
+| 81 | Policy block during signing — a signing offline-refusal (`--offline`) or another local safeguard, carried through unchanged from the `ocx` child; loosen the flag or pass `--force` where `ocx` offers it; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign` |
+| 82 | Unsupported during signing — the destination has no Referrers API and the fallback index was refused, or a `sign.key` reference used one of the five KMS schemes (`awskms://`, `gcpkms://`, `azurekms://`, `hashivault://`, `k8s://`) that `ocx` does not implement; never retried, carried through unchanged from the `ocx` child; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign` |
 
 <!-- external -->
 [discord]: https://discord.com/developers/docs/resources/webhook
@@ -467,12 +572,17 @@ Codes align with BSD `sysexits.h`, shared with the `ocx` CLI. A code names the c
 <!-- internal -->
 [ref-mirror-yml]: ./mirror-yml.md
 [ref-registry-yml]: ./registry-yml.md
+[ref-served-exit]: ./registry-yml.md#served-index-exit-codes
+[ref-subsets]: ./registry-yml.md#subsets
 [ref-dist-yml]: ./dist-yml.md
 [ref-dist-yml-installers]: ./dist-yml.md#installers
 [ref-multi-spec]: ./mirror-yml.md#multi-spec
 [spec-announce]: ./mirror-yml.md#announce
 [spec-cascade]: ./mirror-yml.md#cascade
 [spec-sign]: ./mirror-yml.md#sign
+[spec-sbom]: ./mirror-yml.md#sbom
+[spec-sbom-command]: ./mirror-yml.md#sbom-command
+[ref-served-index]: ./registry-yml.md#the-served-index
 [spec-concurrency]: ./mirror-yml.md#concurrency
 [spec-on-error]: ./registry-yml.md#on-error
 [env-discord-hook]: ./environment.md#ocx-mirror-discord-hook

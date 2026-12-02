@@ -28,7 +28,10 @@ use crate::ocx_cli::resolve_ocx_binary;
 use crate::ocx_cli::sign::{ResolvedSign, invoke_sign_reference};
 use ocx_mirror_error::MirrorError;
 use ocx_mirror_spec::version_platform_map::VersionPlatformMap;
-use ocx_mirror_spec::{BinScanMode, MetadataConfig, MirrorSpec};
+use ocx_mirror_spec::{BinScanMode, MetadataConfig, MirrorSpec, SbomConfig};
+
+use crate::sbom::attach::{read_asset_sha256, record_asset_sha256};
+use crate::sbom::command::{SbomCommandContext, run_sbom_command, sbom_relative_path};
 
 /// A task that completed the prepare phase (download + verify + bundle).
 struct PreparedTask {
@@ -36,6 +39,17 @@ struct PreparedTask {
     task_dir: PathBuf,
     bundle_path: PathBuf,
     metadata: Metadata,
+    /// sha256 (hex) of the asset as downloaded, for a spec with `sbom:`.
+    asset_sha256: Option<String>,
+}
+
+/// What [`prepare_task`] leaves behind for the push.
+pub(crate) struct PreparedBundle {
+    pub bundle_path: PathBuf,
+    pub metadata: Metadata,
+    /// sha256 (hex) of the asset as downloaded; recorded only for a spec with
+    /// `sbom:`, where the minimal SBOM names it.
+    pub asset_sha256: Option<String>,
 }
 
 /// Outcome of the prepare phase for a single task.
@@ -349,7 +363,7 @@ pub async fn prepare_version(
     let compression_threads = concurrency.compression_threads;
     let progress = ProgressManager::hidden();
 
-    let mut join_set = tokio::task::JoinSet::<(usize, Result<(PathBuf, Metadata)>)>::new();
+    let mut join_set = tokio::task::JoinSet::<(usize, Result<PreparedBundle>)>::new();
 
     for (i, task) in tasks.iter().enumerate() {
         let task = task.clone();
@@ -377,7 +391,7 @@ pub async fn prepare_version(
     }
 
     // Collect in completion order, then sort by index for deterministic output.
-    let mut outcomes: Vec<(usize, Result<(PathBuf, Metadata)>)> = Vec::with_capacity(tasks.len());
+    let mut outcomes: Vec<(usize, Result<PreparedBundle>)> = Vec::with_capacity(tasks.len());
     while let Some(join_result) = join_set.join_next().await {
         match join_result {
             Ok(outcome) => outcomes.push(outcome),
@@ -393,7 +407,7 @@ pub async fn prepare_version(
     // Convert outcomes to bundle entries; propagate the first failure.
     let mut bundles = Vec::with_capacity(tasks.len());
     for (i, result) in outcomes {
-        let (bundle_path, _metadata) = result.map_err(|e| {
+        let PreparedBundle { bundle_path, .. } = result.map_err(|e| {
             MirrorError::ExecutionFailed(vec![format!("prepare failed for {}: {e:#}", tasks[i].platform)])
         })?;
 
@@ -480,6 +494,7 @@ pub async fn execute_mirror(
     concurrency: ConcurrencyParams,
     annotations: &std::collections::BTreeMap<String, String>,
     sign: Option<&ResolvedSign>,
+    sbom: Option<&SbomConfig>,
 ) -> Vec<MirrorResult> {
     // Group tasks by version
     let mut by_version: HashMap<String, Vec<MirrorTask>> = HashMap::new();
@@ -553,13 +568,14 @@ pub async fn execute_mirror(
                 ))
                 .await
             {
-                Ok((bundle_path, metadata)) => (
+                Ok(prepared) => (
                     i,
                     PrepareOutcome::Ready(Box::new(PreparedTask {
                         task,
                         task_dir,
-                        bundle_path,
-                        metadata,
+                        bundle_path: prepared.bundle_path,
+                        metadata: prepared.metadata,
+                        asset_sha256: prepared.asset_sha256,
                     })),
                 ),
                 Err(e) => (
@@ -614,6 +630,7 @@ pub async fn execute_mirror(
                     progress::set_stage(&spinner, "Pushing", &prep.task.normalized_version, &prep.task.platform);
 
                     let cascade_versions = version_map.versions_for_cascade();
+                    let sbom_dir = prep.task_dir.join(SBOM_SUBDIR);
                     let push_result = spinner
                         .scope(push_task(
                             &prep.task,
@@ -622,7 +639,7 @@ pub async fn execute_mirror(
                             publisher,
                             &cascade_versions,
                             annotations,
-                            sign,
+                            attestation_of(&prep, &sbom_dir, sign, sbom),
                         ))
                         .await;
 
@@ -704,6 +721,26 @@ pub async fn execute_mirror(
     results
 }
 
+/// Where a task's in-process `sbom.command` writes its document, under the task dir.
+const SBOM_SUBDIR: &str = "sbom";
+
+/// The signing and SBOM inputs of one prepared task's push.
+fn attestation_of<'a>(
+    prep: &'a PreparedTask,
+    sbom_dir: &'a Path,
+    sign: Option<&'a ResolvedSign>,
+    sbom: Option<&'a SbomConfig>,
+) -> push::Attestation<'a> {
+    push::Attestation {
+        sign,
+        sbom,
+        asset_url: Some(prep.task.download_url.as_str()),
+        asset_sha256: prep.asset_sha256.as_deref(),
+        upstream: prep.task.sbom.as_ref().and_then(|sbom| sbom.upstream.as_ref()),
+        sbom_dir: Some(sbom_dir),
+    }
+}
+
 /// Build the task directory path: `{work_dir}/{version}/{platform_slug}/`
 ///
 /// The basename is [`ocx_mirror_spec::platform_slug`] — the same slug the CI
@@ -752,7 +789,7 @@ pub(crate) async fn prepare_task(
     download_sem: &Semaphore,
     bundle_sem: &Semaphore,
     compression_threads: u32,
-) -> Result<(PathBuf, Metadata)> {
+) -> Result<PreparedBundle> {
     tokio::fs::create_dir_all(task_dir).await?;
 
     let archive_path = task_dir.join(&task.asset_name);
@@ -774,8 +811,15 @@ pub(crate) async fn prepare_task(
     let authoring_path = task_dir.join("authoring-metadata.json");
     let authoring_json = package::sidecar_json(&authoring, &task.platform)?;
 
+    // A command due but with no document yet needs the extracted tree, which a
+    // resume no longer has: the task runs in full from the archive on disk.
+    let command_config = sbom_command_due(task);
+    let command_document = sbom_document_path(task, task_dir);
+    let command_pending = command_config.is_some() && !command_document.exists();
+
     if bundle_path.exists()
         && sidecar_path.exists()
+        && !command_pending
         && tokio::fs::read_to_string(&authoring_path)
             .await
             .is_ok_and(|compiled_from| compiled_from == authoring_json)
@@ -808,7 +852,22 @@ pub(crate) async fn prepare_task(
         // absent claim, and republishing it makes the mistake permanent.
         let metadata = read_compiled_sidecar(&sidecar_path).await?;
         reject_empty_scan(&metadata, task)?;
-        return Ok((bundle_path, metadata));
+        // The archive is still here when a digest was re-checked above; without
+        // it the hash recorded by the run that created the bundle stands.
+        let asset_sha256 = match (task.sbom.is_some(), archive_path.exists()) {
+            (false, _) => None,
+            (true, true) => {
+                let hex = compute_sha256(&archive_path).await?;
+                record_asset_sha256(&bundle_path, &hex).await?;
+                Some(hex)
+            }
+            (true, false) => read_asset_sha256(&bundle_path).await?,
+        };
+        return Ok(PreparedBundle {
+            bundle_path,
+            metadata,
+            asset_sha256,
+        });
     }
 
     // Whatever sidecar is here was compiled from other input, or its create was
@@ -850,6 +909,13 @@ pub(crate) async fn prepare_task(
         )
         .await?;
     } // download permit released
+
+    // Of the bytes downloaded and verified above: the minimal SBOM names them,
+    // and a publisher-declared digest (already enforced) is only a cross-check.
+    let asset_sha256 = match task.sbom {
+        Some(_) => Some(compute_sha256(&archive_path).await?),
+        None => None,
+    };
 
     // --- Bundle phase (CPU-bound) ---
     //
@@ -933,13 +999,77 @@ pub(crate) async fn prepare_task(
                     sidecar_path.display()
                 )
             })?;
+        if let Some(hex) = &asset_sha256 {
+            record_asset_sha256(&bundle_path, hex).await?;
+        }
+        // The tree is still here, which is the only moment the command can read it.
+        if let Some(config) = command_config {
+            run_task_sbom_command(task, config, &content_dir, task_dir, &command_document).await?;
+        }
         // Best-effort: the bundle is written, and a leftover tree is only disk.
         let _ = tokio::fs::remove_dir_all(&content_dir).await;
 
         metadata
     }; // bundle permit released
 
-    Ok((bundle_path, metadata))
+    Ok(PreparedBundle {
+        bundle_path,
+        metadata,
+        asset_sha256,
+    })
+}
+
+/// The spec's `sbom.command` when this task runs it in-process: a local sync,
+/// for a platform with no upstream SBOM.
+fn sbom_command_due(task: &MirrorTask) -> Option<&SbomConfig> {
+    task.sbom
+        .as_ref()
+        .filter(|sbom| sbom.run_command && sbom.upstream.is_none() && sbom.config.command.is_some())
+        .map(|sbom| &sbom.config)
+}
+
+/// Where the command's document of `task` lands: the layout `--sbom-dir` reads.
+fn sbom_document_path(task: &MirrorTask, task_dir: &Path) -> PathBuf {
+    let relative = sbom_relative_path(&task.normalized_version, &task.platform)
+        .unwrap_or_else(|| PathBuf::from("unnameable-version.cdx.json"));
+    task_dir.join(SBOM_SUBDIR).join(relative)
+}
+
+/// Run `sbom.command` over the extracted `content_dir` with the same contract
+/// as the CI `sbom` job. A failure is the platform's failure (exit 65), never a
+/// fall-through to the minimal generator.
+async fn run_task_sbom_command(
+    task: &MirrorTask,
+    config: &SbomConfig,
+    content_dir: &Path,
+    task_dir: &Path,
+    document: &Path,
+) -> Result<()> {
+    let absolute =
+        |path: &Path| std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()));
+    let scratch = absolute(&task_dir.join("sbom-scratch"))?;
+    let context = SbomCommandContext {
+        content: absolute(content_dir)?,
+        output: absolute(document)?,
+        package: format!("{}/{}", task.target.registry, task.target.repository),
+        version: task.normalized_version.clone(),
+        platform: task.platform.to_string(),
+        lock: None,
+        scratch: scratch.clone(),
+    };
+    // `run_sbom_command`'s future is not `Send` (it holds `std::env::vars_os()`),
+    // so it runs on a blocking thread, as the extraction above does.
+    let config = config.clone();
+    let run_context = context.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(run_sbom_command(&config, &run_context))
+    })
+    .await
+    .map_err(|error| MirrorError::SbomCommandFailed(format!("the command task failed: {error}")))
+    .and_then(|outcome| outcome);
+    // Best-effort: scratch holds only the command's throwaway home directories.
+    let _ = tokio::fs::remove_dir_all(&scratch).await;
+    outcome.map(|_| ()).map_err(anyhow::Error::new)
 }
 
 /// The published-form sidecar `ocx package create` compiled.
@@ -1001,7 +1131,7 @@ async fn push_task(
     publisher: &Publisher,
     cascade_versions: &std::collections::BTreeSet<Version>,
     annotations: &std::collections::BTreeMap<String, String>,
-    sign: Option<&ResolvedSign>,
+    attest: push::Attestation<'_>,
 ) -> Result<MirrorResult> {
     let target = ocx_oci::OciIdentifier::from_parts(&task.target.repository, &task.target.registry)
         .clone_with_tag(&task.normalized_version);
@@ -1020,7 +1150,7 @@ async fn push_task(
         cascade_versions,
         task.variant.as_ref(),
         annotations,
-        sign,
+        attest,
     )
     .await
 }

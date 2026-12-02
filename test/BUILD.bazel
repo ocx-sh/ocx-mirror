@@ -31,8 +31,9 @@ sh_test(
         "$(rlocationpath @tools//:uv)",
         "$(rlocationpath @ocx_test//:docker-compose.yml)",
         "$(rlocationpath @tools//:zot)",
+        "$(rlocationpath @tools//:cosign)",
     ],
-    # `@tools//:ocx` / `@tools//:uv` / `@tools//:zot` are rules_ocx launchers whose text bakes
+    # `@tools//:ocx` / `@tools//:uv` / `@tools//:zot` / `@tools//:cosign` are rules_ocx launchers whose text bakes
     # this host's absolute `$OCX_HOME` store paths, so the key is per host
     # path: every CI runner (/home/runner) shares entries, a developer host
     # re-runs once and then hits its own. Over-keyed, never under-keyed — the
@@ -57,6 +58,7 @@ sh_test(
         "@tools//:ocx",
         "@tools//:uv",
         "@tools//:zot",
+        "@tools//:cosign",
     ] + glob(
         # All of test/, so a new top-level module (a conftest plugin, a
         # helper) is an input the day it lands, not a cached green after.

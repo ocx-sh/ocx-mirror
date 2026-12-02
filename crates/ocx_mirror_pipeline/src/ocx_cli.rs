@@ -9,7 +9,7 @@
 //! caller shares one implementation: this module owns binary resolution and
 //! `OCX_*` env forwarding, [`push`] owns the `ocx package push` invocation and
 //! its retry ladder, [`create`] owns `ocx package create`, and [`announce`]
-//! owns `ocx package announce`.
+//! owns `ocx package announce`, and [`index_sign`] owns `ocx index sign`.
 //!
 //! It was previously split — the two helpers here, the invocations inside
 //! `command::package::pipeline::push` — which made a command module the owner
@@ -17,7 +17,10 @@
 //! reach upward to get at it.
 
 pub mod announce;
+pub mod attest;
 pub mod create;
+pub mod index_sign;
+pub mod inspect;
 pub mod push;
 pub mod sign;
 

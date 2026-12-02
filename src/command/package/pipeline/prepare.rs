@@ -16,7 +16,7 @@ use crate::command::package::pipeline::plan::{
 use crate::command::package::sync::list_upstream_versions;
 use crate::error::MirrorError;
 use crate::normalizer;
-use crate::pipeline::mirror_task::{MirrorTask, VariantContext};
+use crate::pipeline::mirror_task::{MirrorTask, SbomTask, VariantContext};
 use crate::pipeline::orchestrator::{self, ConcurrencyParams};
 use crate::pipeline::python_prepare::{self, SelectedWheel, WheelEnvTask};
 use crate::resolver;
@@ -135,7 +135,6 @@ impl Prepare {
         spec_dir: &std::path::Path,
         work_dir: &std::path::Path,
     ) -> Result<(), MirrorError> {
-        let client = crate::command::package::registry_client()?;
         let python = spec.python.as_ref().ok_or_else(|| {
             MirrorError::SpecInvalid(vec![
                 "python config is required for source.type 'pylock'/'pypi'".to_string(),
@@ -147,7 +146,7 @@ impl Prepare {
         // re-selection — each leg then pins its own platform LEAF manifest
         // digest locally. One spec-wide `python.interpreter_package` — no
         // per-key override.
-        let interpreter_candidates = fetch_interpreter_candidates(&python.interpreter_package, &client).await?;
+        let interpreter_candidates = fetch_interpreter_candidates(&python.interpreter_package).await?;
 
         // When `--plan` is supplied (the CI path), restrict prepare to the
         // wheels keys discover still needs for this version. discover emits a
@@ -597,30 +596,28 @@ async fn resolve_pypi_app_version(
 /// is rejected by the publish gate at push time.
 async fn fetch_interpreter_candidates(
     interpreter_package: &str,
-    client: &ocx_oci::Client,
 ) -> Result<Vec<(ocx_oci::PackageRef, ocx_oci::Platform)>, MirrorError> {
     let identifier = ocx_oci::PackageRef::parse(interpreter_package).map_err(|e| {
         MirrorError::PylockError(format!(
             "invalid interpreter package reference '{interpreter_package}': {e}"
         ))
     })?;
-    let index = ocx_index::Index::from_remote(ocx_index::OciIndex::new(ocx_index::OciIndexConfig {
-        client: client.clone(),
-    }));
-    let candidates = index
-        .fetch_candidates(&identifier, ocx_index::IndexOperation::Resolve)
+    // Through `ocx`, not an in-process registry client: the interpreter's
+    // registry may be an index-published namespace (`ocx.sh`) that only
+    // `ocx`'s own configuration knows how to reach and verify.
+    let candidates = crate::pipeline::ocx_cli::inspect::inspect_candidates(&identifier.to_string())
         .await
         .map_err(|e| {
             MirrorError::TargetError(format!(
-                "failed to resolve interpreter candidates for '{interpreter_package}': {e:#}"
+                "failed to resolve interpreter candidates for '{interpreter_package}': {e}"
             ))
         })?;
-    match candidates {
-        Some(children) if !children.is_empty() => Ok(children),
-        _ => Err(MirrorError::TargetError(format!(
-            "interpreter package '{interpreter_package}' not found in its registry"
-        ))),
+    if candidates.is_empty() {
+        return Err(MirrorError::TargetError(format!(
+            "interpreter package '{interpreter_package}' lists no platform entries"
+        )));
     }
+    Ok(candidates)
 }
 
 /// Selects the interpreter's platform-leaf pin for one env leg and wraps it
@@ -813,6 +810,7 @@ fn build_tasks_from_plan(
                 name: name.clone(),
                 is_default: variant.is_default,
             }),
+            sbom: SbomTask::for_ci_prepare(spec.sbom.as_ref()),
         });
     }
 
@@ -903,6 +901,7 @@ async fn build_tasks_for_version(
                                 name: name.clone(),
                                 is_default: variant.is_default,
                             }),
+                            sbom: SbomTask::for_ci_prepare(spec.sbom.as_ref()),
                         });
                     }
                 }

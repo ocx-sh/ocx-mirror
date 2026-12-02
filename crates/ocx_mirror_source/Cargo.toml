@@ -28,6 +28,7 @@ reqwest.workspace = true
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower-service.workspace = true
@@ -35,7 +36,6 @@ url.workspace = true
 
 [dev-dependencies]
 ocx_mirror_test_support.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

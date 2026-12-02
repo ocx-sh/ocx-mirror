@@ -47,10 +47,15 @@ const UPSTREAM: &str = "oci://ghcr.io/ocx-contrib/kitware/cmake";
 /// The publish identity every test here writes under: the one subtree, the one
 /// catalog key, and whichever pointer the mode under test calls for.
 fn publish_target(pointer: Option<&str>) -> PublishTarget<'_> {
+    static NO_REPLACEMENTS: BTreeMap<String, Digest> = BTreeMap::new();
+    static LOG: std::sync::LazyLock<IndexPublishLog> = std::sync::LazyLock::new(IndexPublishLog::default);
     PublishTarget {
         as_name: AS_NAME,
         name: PACKAGE,
         pointer,
+        replaced: &NO_REPLACEMENTS,
+        resign_publisher: None,
+        log: &LOG,
     }
 }
 
@@ -653,7 +658,7 @@ async fn an_unchanged_source_is_skipped_right_after_its_own_publish() {
     let source_root: ocx_index::IndexRoot = serde_json::from_slice(&source_bytes).expect("parse the source root");
 
     assert!(
-        index_write::should_skip(PACKAGE, &source_bytes, &source_root, Some(&local), &catalog),
+        index_write::should_skip(PACKAGE, &source_bytes, &source_root, Some(&local), &catalog, None),
         "the same source, published once, is fully present"
     );
 
@@ -664,7 +669,63 @@ async fn an_unchanged_source_is_skipped_right_after_its_own_publish() {
     );
     let moved_root: ocx_index::IndexRoot = serde_json::from_slice(&moved).expect("parse");
     assert!(
-        !index_write::should_skip(PACKAGE, &moved, &moved_root, Some(&local), &catalog),
+        !index_write::should_skip(PACKAGE, &moved, &moved_root, Some(&local), &catalog, None),
         "a description-only change must re-sync (ocx-mirror#70)"
     );
+}
+
+/// The index write the publish record must follow is the catalog commit, and
+/// it is logged once per package, after the commit lands.
+///
+/// The negative half: a write that fails before the commit logs nothing, so a
+/// record can never be ordered after a write that did not happen.
+#[tokio::test]
+async fn the_catalog_commit_is_logged_as_the_index_write_and_a_failed_write_logs_nothing() {
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let (store, _output) = store_at(directory.path()).await;
+    let log = IndexPublishLog::default();
+    let replaced = BTreeMap::new();
+    let target = |log| PublishTarget {
+        as_name: AS_NAME,
+        name: PACKAGE,
+        pointer: Some(POINTER),
+        replaced: &replaced,
+        resign_publisher: None,
+        log,
+    };
+
+    let (release, bytes) = image_index("3.28.1");
+    write_package(
+        &store,
+        target(&log),
+        &root_document(&[("3.28.1", &release)]),
+        None,
+        &confirmed(&["3.28.1"]),
+        &objects(&[(release.clone(), bytes)]),
+        &[],
+    )
+    .await
+    .expect("the publish");
+    assert_eq!(
+        log.events(),
+        vec![stage::PublishEvent::IndexWrite {
+            as_name: AS_NAME.to_string()
+        }]
+    );
+
+    // A bare image manifest is refused as a dispatch object before any commit.
+    let failing = IndexPublishLog::default();
+    let (bad, bad_bytes) = image_manifest();
+    write_package(
+        &store,
+        target(&failing),
+        &root_document(&[("9.9.9", &bad)]),
+        None,
+        &confirmed(&["9.9.9"]),
+        &objects(&[(bad, bad_bytes)]),
+        &[],
+    )
+    .await
+    .expect_err("the dispatch object is refused");
+    assert_eq!(failing.events(), vec![], "no commit, no index write");
 }

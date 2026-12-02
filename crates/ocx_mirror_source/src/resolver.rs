@@ -7,10 +7,12 @@ use std::collections::{HashMap, HashSet};
 
 use ocx_oci::Platform;
 use regex::Regex;
+use url::Url;
 
 use asset_resolution::{AmbiguousAsset, AssetResolution, ResolvedPlatformAsset};
 
 use crate::VersionInfo;
+use crate::url_index::SbomRef;
 
 /// Resolve assets for each platform using the configured regex patterns.
 ///
@@ -48,6 +50,7 @@ pub fn resolve_assets(version: &VersionInfo, patterns: &HashMap<Platform, Vec<Re
                     asset_name,
                     url,
                     digest,
+                    sbom: None,
                 });
             }
             _ => {
@@ -63,6 +66,92 @@ pub fn resolve_assets(version: &VersionInfo, patterns: &HashMap<Platform, Vec<Re
         AssetResolution::Resolved(resolved)
     } else {
         AssetResolution::Ambiguous(ambiguous)
+    }
+}
+
+/// Compiled `sbom.assets` patterns: `platforms[P]` replaces `default` for `P`.
+#[derive(Debug, Clone, Default)]
+pub struct SbomAssetPatterns {
+    pub default: Vec<Regex>,
+    pub platforms: HashMap<Platform, Vec<Regex>>,
+}
+
+impl SbomAssetPatterns {
+    fn for_platform(&self, platform: &Platform) -> &[Regex] {
+        self.platforms.get(platform).unwrap_or(&self.default)
+    }
+}
+
+/// Fill [`ResolvedPlatformAsset::sbom`] with each platform's upstream SBOM.
+///
+/// url-index first (the platform's asset-level `sbom`, else the version's),
+/// then `sbom.assets` matched against the asset names like `assets:`. Both
+/// naming one platform, or `sbom.assets` matching 2+ assets, is an `Err` with
+/// the message the caller wraps in `SbomAmbiguous`; it fails the version.
+pub fn resolve_sboms(
+    version: &VersionInfo,
+    platforms: &mut [ResolvedPlatformAsset],
+    patterns: &SbomAssetPatterns,
+) -> Result<(), String> {
+    for resolved in platforms {
+        let from_index = version
+            .sboms
+            .get(&resolved.asset_name)
+            .or(version.sbom_default.as_ref());
+        if let Some(index) = from_index {
+            refuse_userinfo(index.url(), &resolved.platform)?;
+        }
+        let regexes = patterns.for_platform(&resolved.platform);
+        let mut matched: Vec<&String> = version
+            .assets
+            .keys()
+            .filter(|name| regexes.iter().any(|re| re.is_match(name)))
+            .collect();
+        matched.sort();
+        resolved.sbom = match (matched.as_slice(), from_index) {
+            ([], index) => index.cloned(),
+            ([name], None) => {
+                let digest = version.asset_digests.get(*name).and_then(|d| d.strip_prefix("sha256:"));
+                let url = version.assets[*name].to_string();
+                refuse_userinfo(&url, &resolved.platform)?;
+                Some(match digest {
+                    Some(sha256) => SbomRef::Verified {
+                        url,
+                        sha256: sha256.to_string(),
+                    },
+                    None => SbomRef::Url(url),
+                })
+            }
+            ([name], Some(index)) => {
+                return Err(format!(
+                    "two upstream SBOMs for {}: {} and {name}",
+                    resolved.platform,
+                    index.url()
+                ));
+            }
+            (many, _) => {
+                return Err(format!(
+                    "sbom.assets matched {} assets for {}: {}",
+                    many.len(),
+                    resolved.platform,
+                    many.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+        };
+    }
+    Ok(())
+}
+
+/// An SBOM is fetched anonymously, so a reference carrying user information is
+/// refused here, before it reaches an error text or `plan.json` (CWE-532). The
+/// message never names the URL.
+fn refuse_userinfo(url: &str, platform: &Platform) -> Result<(), String> {
+    match Url::parse(url) {
+        Ok(parsed) if !parsed.username().is_empty() || parsed.password().is_some() => Err(format!(
+            "the upstream SBOM URL for {platform} carries user information; an upstream SBOM is fetched anonymously"
+        )),
+        Ok(_) => Ok(()),
+        Err(_) => Err(format!("the upstream SBOM URL for {platform} does not parse")),
     }
 }
 
@@ -92,7 +181,153 @@ mod tests {
             assets,
             asset_digests: HashMap::new(),
             is_prerelease: false,
+            sboms: HashMap::new(),
+            sbom_default: None,
         }
+    }
+
+    fn sbom_version(assets: &[&str], sboms: &[(&str, &str)], default: Option<&str>) -> VersionInfo {
+        let mut v = info(
+            assets
+                .iter()
+                .map(|a| (a.to_string(), url(&format!("https://example.com/{a}"))))
+                .collect(),
+        );
+        v.sboms = sboms
+            .iter()
+            .map(|(a, u)| (a.to_string(), SbomRef::Url(u.to_string())))
+            .collect();
+        v.sbom_default = default.map(|u| SbomRef::Url(u.to_string()));
+        v
+    }
+
+    fn one(p: &str, asset: &str) -> Vec<ResolvedPlatformAsset> {
+        vec![ResolvedPlatformAsset {
+            platform: platform(p),
+            asset_name: asset.to_string(),
+            url: url(&format!("https://example.com/{asset}")),
+            digest: None,
+            sbom: None,
+        }]
+    }
+
+    fn pats(default: &[&str], platforms: &[(&str, &[&str])]) -> SbomAssetPatterns {
+        SbomAssetPatterns {
+            default: default.iter().map(|s| re(s)).collect(),
+            platforms: platforms
+                .iter()
+                .map(|(p, rs)| (platform(p), rs.iter().map(|s| re(s)).collect()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn sbom_url_index_asset_level_wins_over_version_level() {
+        let v = sbom_version(
+            &["t.tgz"],
+            &[("t.tgz", "https://x/asset.json")],
+            Some("https://x/ver.json"),
+        );
+        let mut p = one("linux/amd64", "t.tgz");
+        resolve_sboms(&v, &mut p, &SbomAssetPatterns::default()).unwrap();
+        assert_eq!(p[0].sbom, Some(SbomRef::Url("https://x/asset.json".into())));
+    }
+
+    #[test]
+    fn sbom_version_level_used_when_asset_has_none() {
+        let v = sbom_version(&["t.tgz"], &[], Some("https://x/ver.json"));
+        let mut p = one("linux/amd64", "t.tgz");
+        resolve_sboms(&v, &mut p, &SbomAssetPatterns::default()).unwrap();
+        assert_eq!(p[0].sbom, Some(SbomRef::Url("https://x/ver.json".into())));
+    }
+
+    #[test]
+    fn sbom_none_anywhere_stays_none() {
+        let v = sbom_version(&["t.tgz", "t.cdx.json"], &[], None);
+        let mut p = one("linux/amd64", "t.tgz");
+        resolve_sboms(&v, &mut p, &pats(&["nomatch"], &[])).unwrap();
+        assert_eq!(p[0].sbom, None);
+    }
+
+    #[test]
+    fn sbom_assets_single_match_becomes_the_asset_url_with_known_digest() {
+        let mut v = sbom_version(&["t.tgz", "t.cdx.json"], &[], None);
+        v.asset_digests.insert("t.cdx.json".into(), "sha256:abc".into());
+        let mut p = one("linux/amd64", "t.tgz");
+        resolve_sboms(&v, &mut p, &pats(&[r"\.cdx\.json$"], &[])).unwrap();
+        assert_eq!(
+            p[0].sbom,
+            Some(SbomRef::Verified {
+                url: "https://example.com/t.cdx.json".into(),
+                sha256: "abc".into()
+            })
+        );
+        v.asset_digests.clear();
+        resolve_sboms(&v, &mut p, &pats(&[r"\.cdx\.json$"], &[])).unwrap();
+        assert_eq!(p[0].sbom, Some(SbomRef::Url("https://example.com/t.cdx.json".into())));
+    }
+
+    #[test]
+    fn sbom_assets_two_matches_is_an_error_naming_both() {
+        let v = sbom_version(&["t.tgz", "a.cdx.json", "b.cdx.json"], &[], None);
+        let mut p = one("linux/amd64", "t.tgz");
+        let err = resolve_sboms(&v, &mut p, &pats(&[r"\.cdx\.json$"], &[])).unwrap_err();
+        assert_eq!(
+            err,
+            "sbom.assets matched 2 assets for linux/amd64: a.cdx.json, b.cdx.json"
+        );
+    }
+
+    #[test]
+    fn sbom_platform_override_replaces_default() {
+        let v = sbom_version(&["t.tgz", "a.cdx.json", "b.spdx.json"], &[], None);
+        let patterns = pats(&[r"a\.cdx"], &[("linux/arm64", &[r"b\.spdx"])]);
+        let mut amd = one("linux/amd64", "t.tgz");
+        let mut arm = one("linux/arm64", "t.tgz");
+        resolve_sboms(&v, &mut amd, &patterns).unwrap();
+        resolve_sboms(&v, &mut arm, &patterns).unwrap();
+        assert_eq!(amd[0].sbom.as_ref().unwrap().url(), "https://example.com/a.cdx.json");
+        assert_eq!(arm[0].sbom.as_ref().unwrap().url(), "https://example.com/b.spdx.json");
+    }
+
+    #[test]
+    fn sbom_reference_with_user_information_is_refused_without_echoing_it() {
+        let secret = "sbom-secret-pw";
+        // The second does not parse (a `/` in the password ends the authority), so a
+        // parse failure is refused too rather than let through unchecked.
+        for userinfo in [
+            format!("https://sbom-user:{secret}@x/ver.json"),
+            format!("https://sbom-user:a/{secret}@x/ver.json"),
+        ] {
+            // url-index reference alone, and in conflict with an `sbom.assets` match.
+            for patterns in [pats(&["nomatch"], &[]), pats(&[r"\.cdx\.json$"], &[])] {
+                let v = sbom_version(&["t.tgz", "a.cdx.json"], &[], Some(&userinfo));
+                let mut p = one("linux/amd64", "t.tgz");
+                let err = resolve_sboms(&v, &mut p, &patterns).unwrap_err();
+                assert!(!err.contains(secret) && !err.contains("sbom-user"), "{err}");
+                assert!(p[0].sbom.is_none());
+            }
+        }
+        // an asset URL carrying user information
+        let mut v = sbom_version(&["t.tgz"], &[], None);
+        v.assets.insert(
+            "a.cdx.json".into(),
+            url(&format!("https://sbom-user:{secret}@x/a.cdx.json")),
+        );
+        let mut p = one("linux/amd64", "t.tgz");
+        let err = resolve_sboms(&v, &mut p, &pats(&[r"\.cdx\.json$"], &[])).unwrap_err();
+        assert!(!err.contains(secret) && !err.contains("sbom-user"), "{err}");
+    }
+
+    #[test]
+    fn sbom_url_index_and_assets_conflict_names_both() {
+        let v = sbom_version(&["t.tgz", "a.cdx.json"], &[], Some("https://x/ver.json"));
+        let mut p = one("linux/amd64", "t.tgz");
+        let err = resolve_sboms(&v, &mut p, &pats(&[r"\.cdx\.json$"], &[])).unwrap_err();
+        assert_eq!(
+            err,
+            "two upstream SBOMs for linux/amd64: https://x/ver.json and a.cdx.json"
+        );
     }
 
     #[test]
@@ -288,6 +523,8 @@ mod tests {
             assets,
             asset_digests,
             is_prerelease: false,
+            sboms: HashMap::new(),
+            sbom_default: None,
         };
 
         let mut patterns = HashMap::new();

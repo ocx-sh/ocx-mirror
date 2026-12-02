@@ -213,7 +213,7 @@ fn matching_candidate<'a>(candidates: &'a [SignatureCandidate], filter: &SignFil
 /// "a human must read the report". When both happened, 75 is the answer that
 /// gets the remaining work done — and the 65 rows are still in `items`. This
 /// is what C-069's "75 + 65 → 75" pins.
-fn worst_exit(codes: &[i32]) -> ExitCode {
+pub fn worst_exit(codes: &[i32]) -> ExitCode {
     codes
         .iter()
         .map(|code| sign_exit_code(*code))
@@ -473,6 +473,47 @@ pub struct SignTarget {
     pub(crate) subject: Digest,
 }
 
+impl SignTarget {
+    /// This subject addressed by its digest alone: no tag, and so no way for a
+    /// tag moved since the digest was verified to change what is signed.
+    fn by_digest(&self) -> Self {
+        Self {
+            tag: String::new(),
+            platform: self.platform.clone(),
+            subject: self.subject.clone(),
+        }
+    }
+
+    /// Whether the subject is addressed by digest: it carries no tag.
+    fn is_digest_only(&self) -> bool {
+        self.tag.is_empty()
+    }
+}
+
+/// The `--platform` narrowing the signer gets: a tag needs it to pick the child
+/// manifest, a digest already names that manifest and needs none.
+fn signer_platform(subject: &SignTarget) -> Option<String> {
+    subject
+        .platform
+        .as_ref()
+        .filter(|_| !subject.is_digest_only())
+        .map(ToString::to_string)
+}
+
+/// The reference a subject is discovered and signed under: `repo@digest` for a
+/// digest-only subject, `repo:tag` otherwise.
+fn subject_reference(target: &Target, subject: &SignTarget) -> native::Reference {
+    if subject.is_digest_only() {
+        native::Reference::with_digest(
+            target.registry.clone(),
+            target.repository.clone(),
+            subject.subject.to_string(),
+        )
+    } else {
+        native::Reference::with_tag(target.registry.clone(), target.repository.clone(), subject.tag.clone())
+    }
+}
+
 /// Collapse the published `(tag → index digest → children)` shape into the
 /// two passes, deduplicated by subject digest.
 ///
@@ -547,6 +588,13 @@ pub fn plan_targets(published: &[PublishedTag]) -> (Vec<SignTarget>, Vec<SignTar
         })
     });
     (indexes, platforms)
+}
+
+/// Keep only the tags the operator asked for; every tag when `wanted` is empty.
+pub fn retain_tags(published: &mut Vec<PublishedTag>, wanted: &[String]) {
+    if !wanted.is_empty() {
+        published.retain(|entry| wanted.contains(&entry.tag));
+    }
 }
 
 /// One distinct index digest, as [`plan_targets`] groups the published tags.
@@ -665,11 +713,7 @@ impl Backfill<'_> {
 
     /// Discover, filter, then sign one subject.
     async fn sign_one(&self, target: &SignTarget) -> ItemReport {
-        let image = native::Reference::with_tag(
-            self.target.registry.clone(),
-            self.target.repository.clone(),
-            target.tag.clone(),
-        );
+        let image = subject_reference(self.target, target);
 
         let candidates = match discover_signature_candidates(self.transport, &image, &target.subject).await {
             Ok(candidates) => candidates,
@@ -711,7 +755,7 @@ impl Backfill<'_> {
     /// rather than restated: 75 is the retryable transient, a
     /// transparency-log outage included, answered by waiting.
     async fn invoke_with_retry(&self, image: &native::Reference, target: &SignTarget) -> Result<(), i32> {
-        let platform = target.platform.as_ref().map(ToString::to_string);
+        let platform = signer_platform(target);
         let reference = image.whole();
         for attempt in 0..=self.max_retries {
             let outcome = invoke_sign_reference(self.sign, &reference, platform.as_deref()).await;
@@ -737,6 +781,54 @@ impl Backfill<'_> {
         // report success for work nothing performed.
         Err(ExitCode::Failure as i32)
     }
+}
+
+/// What [`sign_subjects`] needs besides the subjects and the signer.
+///
+/// [`Backfill`]'s per-run fields, minus `sign`, which is its own parameter.
+pub struct SignOptions<'a> {
+    pub target: &'a Target,
+    pub transport: &'a dyn OciTransport,
+    pub filter: SignFilter,
+    /// Report the filter verdict per subject and issue no child.
+    pub dry_run: bool,
+    pub max_retries: u32,
+}
+
+/// The stable entry for signing a list of subjects: index targets
+/// (`platform: None`) first, then platform targets, as the backfill orders its
+/// two passes. A thin delegation over [`Backfill::run`]; the engine behind it
+/// may change, this signature may not.
+///
+/// Every subject is signed as `repo@digest`, never `repo:tag`: the digest is
+/// the one the caller verified, and a subject with no tag at all (a package
+/// copied by digest only) signs the same way. [`SignTarget::tag`] is ignored.
+///
+/// # Errors
+///
+/// None today: the engine collects every per-subject failure into the report.
+/// The `Result` is the contract's, so a later engine can refuse a run.
+pub async fn sign_subjects(
+    subjects: &[SignTarget],
+    sign: &ResolvedSign,
+    options: &SignOptions<'_>,
+) -> Result<BatchReport, MirrorError> {
+    let by_digest: Vec<SignTarget> = subjects.iter().map(SignTarget::by_digest).collect();
+    let (indexes, platforms) = split_passes(&by_digest);
+    let backfill = Backfill {
+        target: options.target,
+        sign,
+        transport: options.transport,
+        filter: options.filter.clone(),
+        dry_run: options.dry_run,
+        max_retries: options.max_retries,
+    };
+    Ok(backfill.run(&indexes, &platforms).await)
+}
+
+/// Partition subjects into the engine's two passes, keeping input order.
+fn split_passes(subjects: &[SignTarget]) -> (Vec<SignTarget>, Vec<SignTarget>) {
+    subjects.iter().cloned().partition(|subject| subject.platform.is_none())
 }
 
 #[cfg(test)]

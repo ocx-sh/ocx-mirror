@@ -246,7 +246,7 @@ fn the_annotation_map_is_built_once_per_run_and_handed_to_every_leg() {
         "one map per run path; a per-leg build re-stamps `image.created`"
     );
     assert!(
-        source.contains("invoke_push(&spec,platform_str,&target_ref,bundle_path,&annotations,cascade,sign.as_ref()"),
+        source.contains("invoke_push(&spec,&annotations,sign.as_ref(),PushJob{"),
         "the archive loop passes the run's map into every leg"
     );
 }

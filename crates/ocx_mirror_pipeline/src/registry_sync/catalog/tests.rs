@@ -16,5 +16,7 @@ mod client;
 mod description;
 #[path = "tests/fetch.rs"]
 mod fetch;
+#[path = "tests/root_check.rs"]
+mod root_check;
 #[path = "tests/ssrf.rs"]
 mod ssrf;

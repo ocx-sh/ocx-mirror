@@ -1,0 +1,13 @@
+# `index_copy: verbatim` needs the upstream check to run, so `index_signature: off` is refused.
+# expect: cannot combine with `index_signature: off`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_copy: verbatim
+    index_signature: off

@@ -38,6 +38,7 @@ fn a_fully_consistent_package_is_skipped() {
         &source.1,
         Some(&read_result(&local)),
         &consistent_catalog(&local),
+        None,
     );
 
     assert!(skipped, "all three conditions hold");
@@ -65,7 +66,8 @@ fn a_repointed_tag_is_not_skipped() {
         &unchanged.0,
         &unchanged.1,
         Some(&read_result(&local)),
-        &catalog
+        &catalog,
+        None,
     ));
 
     // RED — the SAME key set, one digest moved: must not be skipped.
@@ -82,7 +84,8 @@ fn a_repointed_tag_is_not_skipped() {
             &repointed.0,
             &repointed.1,
             Some(&read_result(&local)),
-            &catalog
+            &catalog,
+            None,
         ),
         "a re-pointed tag was skipped — the predicate is comparing key sets, not pairs"
     );
@@ -92,7 +95,14 @@ fn a_repointed_tag_is_not_skipped() {
 fn a_package_with_no_root_on_disk_is_not_skipped() {
     let source = source(root_document("oci://ghcr.io/ocx-sh/cmake", &[("3.28.1", &digest("a"))]));
 
-    assert!(!should_skip(PACKAGE, &source.0, &source.1, None, &CatalogIndex::new()));
+    assert!(!should_skip(
+        PACKAGE,
+        &source.0,
+        &source.1,
+        None,
+        &CatalogIndex::new(),
+        None
+    ));
 }
 
 #[test]
@@ -109,7 +119,8 @@ fn a_tag_added_upstream_is_not_skipped() {
         &source.0,
         &source.1,
         Some(&read_result(&local)),
-        &consistent_catalog(&local)
+        &consistent_catalog(&local),
+        None,
     ));
 }
 
@@ -127,7 +138,8 @@ fn an_uncatalogued_root_is_not_skipped() {
         &source.0,
         &source.1,
         Some(&read_result(&local)),
-        &CatalogIndex::new()
+        &CatalogIndex::new(),
+        None,
     ));
 }
 
@@ -144,7 +156,8 @@ fn a_drifted_catalog_entry_is_not_skipped() {
         &source.0,
         &source.1,
         Some(&read_result(&local)),
-        &catalog
+        &catalog,
+        None,
     ));
 }
 
@@ -163,7 +176,8 @@ fn a_local_root_holding_extra_tags_is_still_skipped() {
         &source.0,
         &source.1,
         Some(&read_result(&local)),
-        &consistent_catalog(&local)
+        &consistent_catalog(&local),
+        None,
     ));
 }
 
@@ -185,7 +199,8 @@ fn a_description_only_change_is_not_skipped() {
         &unchanged.0,
         &unchanged.1,
         Some(&read_result(&local)),
-        &catalog
+        &catalog,
+        None,
     ));
 
     // RED — same tags, `desc.readme` moved: must not be skipped.
@@ -196,7 +211,14 @@ fn a_description_only_change_is_not_skipped() {
         "the fixture must keep the tag pairs identical"
     );
     assert!(
-        !should_skip(PACKAGE, &updated.0, &updated.1, Some(&read_result(&local)), &catalog),
+        !should_skip(
+            PACKAGE,
+            &updated.0,
+            &updated.1,
+            Some(&read_result(&local)),
+            &catalog,
+            None
+        ),
         "a description-only change was skipped — the predicate is comparing tags alone"
     );
 }
@@ -215,7 +237,8 @@ fn unparseable_source_bytes_are_not_skipped() {
             b"[]",
             &source,
             Some(&read_result(&local)),
-            &consistent_catalog(&local)
+            &consistent_catalog(&local),
+            None,
         ),
         "a non-object source document must fall through to the copy path"
     );
@@ -232,4 +255,69 @@ fn described_root(repository: &str, content: &Digest, readme: &str) -> Vec<u8> {
         "logo": null,
     });
     serialize_root(&document)
+}
+
+/// `root` with a `publishers` list.
+fn with_publishers(root: &[u8], publishers: &[&str]) -> Vec<u8> {
+    let mut document: serde_json::Value = serde_json::from_slice(root).expect("parse root document");
+    document["publishers"] = serde_json::json!(publishers);
+    serialize_root(&document)
+}
+
+/// A re-signed root carries the upstream's `publishers` plus the mirror's own
+/// entry, so without removing that entry the comparison differs on every run
+/// and the package is re-verified forever.
+#[test]
+fn a_re_signed_package_is_skipped_and_an_upstream_publishers_change_is_not() {
+    let content = digest("a");
+    let own = serde_json::json!("mirror");
+    let upstream = with_publishers(
+        &root_document("oci://ghcr.io/ocx-sh/cmake", &[("3.28.1", &content)]),
+        &["upstream"],
+    );
+    let local = with_publishers(
+        &root_document(POINTER, &[("3.28.1", &content)]),
+        &["upstream", "mirror"],
+    );
+    let catalog = consistent_catalog(&local);
+    let unchanged = source(upstream);
+
+    // GREEN — only the mirror's own entry differs.
+    assert!(
+        should_skip(
+            PACKAGE,
+            &unchanged.0,
+            &unchanged.1,
+            Some(&read_result(&local)),
+            &catalog,
+            Some(&own)
+        ),
+        "an already re-signed, unchanged package must be skipped"
+    );
+    // Without the identity the entry is a difference, as for any non-resign source.
+    assert!(!should_skip(
+        PACKAGE,
+        &unchanged.0,
+        &unchanged.1,
+        Some(&read_result(&local)),
+        &catalog,
+        None
+    ));
+
+    // RED — upstream changed its publishers.
+    let changed = source(with_publishers(
+        &root_document("oci://ghcr.io/ocx-sh/cmake", &[("3.28.1", &content)]),
+        &["upstream", "someone-new"],
+    ));
+    assert!(
+        !should_skip(
+            PACKAGE,
+            &changed.0,
+            &changed.1,
+            Some(&read_result(&local)),
+            &catalog,
+            Some(&own)
+        ),
+        "an upstream publishers change must re-copy"
+    );
 }

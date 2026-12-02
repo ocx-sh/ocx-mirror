@@ -299,6 +299,39 @@ def test_cold_sync_publishes_every_package_and_writes_a_servable_tree(
     assert set(catalog_of(tree)) == {package_a, package_b}
 
 
+def test_a_spec_without_tags_or_platforms_still_mirrors_a_tagless_package(
+    sync: MirrorRunner,
+    registry: str,
+    mirror_registry: str,
+    unique_mirror_repo: str,
+    published_index_server,
+    tmp_path: Path,
+) -> None:
+    """Requirement 12: a spec that sets neither `tags` nor `platforms` behaves as before the subset keys.
+
+    A package whose upstream root lists no tag gets a root written and is reported `copied`; only a
+    source that narrows with `tags:` or `platforms:` classifies such a package as `excluded`.
+    """
+    package = f"testns/{unique_mirror_repo}"
+    write_published_index_tree(published_index_server.dir, [tree_package(registry, package, {}, {})])
+
+    output = tmp_path / "public"
+    spec = tmp_path / "registry.yml"
+    write_registry_spec(
+        spec,
+        target_registry=mirror_registry,
+        target_repository=TARGET_PREFIX,
+        output=output,
+        sources=[source_spec(registry, published_index_server.url())],
+    )
+
+    result = run_sync(sync, spec, "--format", "json")
+    assert result.returncode == 0, outcome(result)
+    rows = report_json(result)["sources"][0]["packages"]
+    assert [row["outcome"] for row in rows] == ["copied"], outcome(result)
+    assert (output / SOURCE_AS / "p" / f"{package}.json").exists(), outcome(result)
+
+
 def test_the_default_preserves_the_upstream_pointer_while_still_copying_the_content(
     sync: MirrorRunner,
     ocx_binary: Path,

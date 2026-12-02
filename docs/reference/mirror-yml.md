@@ -1,6 +1,10 @@
+<!-- doc_type: reference -->
+
 # mirror.yml Reference
 
 `mirror.yml` describes one tool to mirror — where to fetch upstream releases, which platforms to build for, how to test each bundle, and how to report results. The file is consumed by `ocx-mirror package sync`, `ocx-mirror package check`, and all `ocx-mirror package pipeline` subcommands.
+
+Booleans are `true` or `false` (YAML 1.2). `yes`, `no`, `on`, `off`, `"true"` and `1` are refused at load with exit 65.
 
 ## Top-level keys {#top-level}
 
@@ -27,6 +31,7 @@
 | `platforms` | object | No* | GHA runner and container matrix. Required when `pipeline generate ci` is used. |
 | `ocx_mirror` | object | No | Provenance of the ocx-mirror behind a plan. Pins nothing. |
 | `sign` | object | No | Publish-side package signing: keyless Sigstore or a signing key — exactly one mode tag is required. See [`sign`](#sign). |
+| `sbom` | object | No | Opt-in SBOM production: upstream, command-generated or minimal SBOMs attested with the `sign:` signer. Requires `sign:`. See [`sbom`](#sbom) |
 | `notify` | object | No | Discord webhook notification settings |
 | `announce` | object | No | Index announce settings. See [`announce`](#announce). |
 | `annotations` | object | No | Extra OCI annotations written onto every published image index. See [`annotations`](#annotations). |
@@ -121,11 +126,44 @@ The document is **url-index v1** (`https://ocx.sh/schemas/url-index/v1.json`, em
 }
 ```
 
-An asset value is **either** a bare URL string **or** an object carrying the URL plus the publisher's `sha256` (which is required in the object form — an object without it is a verbose string). The two forms mix freely inside one version. This is additive: the schema renders them as alternatives, so the document stays url-index **v1** under the same `$id` and every existing generator keeps validating.
+An asset value is **either** a bare URL string **or** an object carrying the URL and, optionally, the publisher's `sha256`. Only `url` is required in the object form. `sha256` is required only in an [`sbom` reference](#url-index-sbom) object. The two forms mix freely inside one version. This is additive: the schema renders them as alternatives, so the document stays url-index **v1** under the same `$id` and every existing generator keeps validating.
 
 The digest is normalised at crawl time — a bare hex string becomes `sha256:<hex>`, an already-prefixed value passes through — and validated there, so a malformed one fails before any bytes move rather than per platform after the download. What it then obliges the download to do is [`verify.url_index_digest`](#verify).
 
-The same two forms apply to the inline `versions:` map, which is the identical shape written directly in `mirror.yml`.
+The same two forms apply to the inline `source.versions` map. It equals the document's `versions` value, without the `versions` wrapper key:
+
+```yaml
+source:
+  versions: {"1.0.0": {assets: {"tool-1.0.0-linux-amd64.tar.gz": "https://example.com/tool-1.0.0-linux-amd64.tar.gz"}}}
+```
+
+#### `sbom` on versions and assets {#url-index-sbom}
+
+Both levels take an optional `sbom`, naming the upstream's SBOM for the [`sbom:`](#sbom) block. The field is additive and the document stays url-index **v1**.
+
+```json
+{
+  "versions": {
+    "1.0.0": {
+      "sbom": "https://example.com/tool-1.0.0.cdx.json",
+      "assets": {
+        "tool-1.0.0-linux-amd64.tar.gz": "https://example.com/tool-1.0.0-linux-amd64.tar.gz",
+        "tool-1.0.0-darwin-arm64.tar.gz": {
+          "url": "https://example.com/tool-1.0.0-darwin-arm64.tar.gz",
+          "sbom": { "url": "https://example.com/tool-darwin-arm64.cdx.json", "sha256": "9f86d081…" }
+        }
+      }
+    }
+  }
+}
+```
+
+| Level | Field | Applies to |
+|-------|-------|------------|
+| Version | `versions.<v>.sbom` | Every platform whose asset carries no `sbom` of its own |
+| Asset | `assets.<name>.sbom`, in the object form | The platform the asset's regex resolves to |
+
+An `sbom` value is either a bare URL string or an object with `url` and `sha256`. In the object form `sha256` is required. An asset object with only `url` equals the bare string. The inline `versions:` map accepts the same fields. The order in which sources are tried is described under [Upstream SBOM resolution](#sbom-resolution).
 
 ### `source.url_rewrite` {#url-rewrite}
 
@@ -149,7 +187,7 @@ Both halves must be `http(s)` URL prefixes and neither may be empty. Neither may
 
 Both halves are normalised before matching, so `https://GitHub.com/`, `HTTPS://github.com/`, `https://github.com:443/` and `https://github.com` all name the same prefix and all match. Write whichever you like; the rewrite will not quietly go inert because a host was capitalised or a default port spelled out.
 
-**Credentials follow the request host, not the source type.** The mirror resolves a credential from the URL it is actually requesting, so a rewritten host receives *that host's* own `OCX_AUTH_<slug>_*` variables or `netrc` entry — never GitHub's. An operator pointing downloads at Artifactory configures the Artifactory credential separately.
+**Credentials follow the request host, not the source type.** The mirror resolves a credential from the URL it is actually requesting, so a rewritten host receives *that host's* own `OCX_AUTH_<slug>_*` variables or `netrc` entry — never GitHub's. An operator pointing downloads at Artifactory configures the Artifactory credential separately. The upstream SBOM fetch is the exception: it is always anonymous (see [Upstream SBOM resolution](#sbom-resolution)).
 
 Supported on `github_release` and `url_index`. On `pylock`/`pypi` it is **refused by name**: an env source resolves wheels, not per-platform archives, so a proxy index belongs in [`source.indexes`](#pypi-source) instead.
 
@@ -1212,7 +1250,119 @@ A present `sign:` carries exactly one mode tag, `keyless` or `key`, never both. 
 
 **What a `sign:` block renders into a generated workflow.** [`pipeline generate ci`][cli-generate-ci] gives the push step and the patch step an `env:` line for every `env://NAME` the block names — `${{ secrets.NAME }}` for `key`, `key.ref`, `key.passphrase` and `keyless.identity_token`, `${{ vars.NAME }}` for `keyless.fulcio`, `keyless.rekor` and `key.rekor`, so each name is a repository *secret* or a repository *variable* accordingly (one name claimed by both classes resolves to `secrets.`). A `file://` ref names a path on the runner and a literal is already the value, so neither renders a line. Under `keyless:` those two jobs additionally declare `id-token: write`, the OIDC scope the Fulcio exchange needs; key mode exchanges no token and is granted no such scope. No other job is touched.
 
+**`sbom:` needs `sign:`.** The mirror attests every SBOM it publishes with this signer, so a spec with [`sbom:`](#sbom) and no `sign:` block is refused at load, exit 65.
+
 **Signing needs an `ocx` that carries the endpoint flags.** `keyless:` renders `--fulcio-url` and `--rekor-url` onto `ocx package push --sign`, and `key:` renders `--rekor-url` whenever `key.rekor` is set. `ocx package push` gained those two flags *after* 0.6.0, so an `ocx` at 0.6.0 or older fails the push leg with exit 64 and `unexpected argument '--fulcio-url'`. Two pins decide which `ocx` runs, and they move independently: the co-located `ocx.toml`/`ocx.lock` toolchain for a local [`package sync`][cli-sync] or [`pipeline push`][cli-push], and `OCX_CONTAINER_CLI_TAG` — the constant [`pipeline generate ci`][cli-generate-ci] bakes into every rendered `setup-ocx` step's `version:` — for a run in CI. Neither is checked when the workflow is rendered, and the rendered YAML names no flag, because the argv is assembled at run time. `ocx package sign` has carried both flags since 0.6.0, so [`pipeline sign`][cli-sign] and the closing sweep are unaffected; so is a `key:` with no `key.rekor`, which renders only `--no-rekor-upload`.
+
+## `sbom` {#sbom}
+
+Opt-in SBOM production. With an `sbom:` block, every platform package the push publishes carries a signed SBOM attestation. Without the block, workflows and pushed artifacts are unchanged.
+
+```yaml
+sbom:
+  assets:                         # optional: the upstream's own SBOM among the release assets
+    default: ["tool-.*\\.cdx\\.json"]         # regexes over the version's asset names
+    platforms:                                 # optional; an entry replaces `default` for that platform
+      windows/amd64: ["tool-.*-windows\\.spdx\\.json"]
+  command: ["uvx", "--from", "git+https://github.com/ocx-sh/ocx-mirror-sdk@<sha>", "ocx-mirror-sbom-syft"]  # optional
+  timeout_seconds: 600            # optional, 1..=3600, default 600
+```
+
+`sbom: {}` is valid and selects the minimal generator alone. A null `sbom:` (`sbom:`, `sbom: ~`, `sbom: null`) is refused, because it reads as absent and would publish no SBOM; `extends:` has no null-unsets rule, so the check runs on the merged spec. The block merges shallowly under [`extends:`](#inheritance), like every other top-level key.
+
+| Key | Type | Default | Purpose |
+|-----|------|---------|---------|
+| `assets.default` | list of regex | empty | Patterns over the version's asset names that select the upstream SBOM, for every platform without its own entry |
+| `assets.platforms.<os/arch>` | map of platform to list of regex | empty | Per-platform patterns. An entry replaces `assets.default` for that platform |
+| `command` | non-empty list of string | unset | Argv of a generator, run once per (version, platform) that has no upstream SBOM |
+| `timeout_seconds` | integer, `1..=3600` | `600` | Time the command gets before its process group is killed |
+
+An unknown key under `sbom:` is a schema error.
+
+### Validation {#sbom-validation}
+
+Load time, exit 65 (`SpecInvalid`), every message prefixed `sbom`:
+
+- `sign:` absent. Every SBOM is attested with the [`sign:`](#sign) signer, so the block cannot stand alone.
+- `sbom:` is null (`sbom:`, `sbom: ~`, `sbom: null`). Write `sbom: {}` or remove the key.
+- `command` is an empty list.
+- The first element of `command`, the program, is empty or only whitespace.
+- A regex that does not compile.
+- A `platforms` key that is not a supported platform.
+- `timeout_seconds` outside `1..=3600`.
+
+### Where each SBOM comes from {#sbom-sources}
+
+For each (version, platform) the push uses the first source that yields a document:
+
+1. The upstream's own SBOM, resolved as described [below](#sbom-resolution).
+2. The `command` output, read from the `--sbom-dir` the push receives.
+3. The minimal generated document.
+
+A source later in the list is never a fall-through for an earlier one that failed. A failing `command` fails the (version, platform) and does not produce a minimal SBOM instead. The `command` is skipped for a platform that has an upstream SBOM. `run-summary.json` records `sbom_sources`, a map of platform slug to `upstream`, `command` or `generated`, per pushed version.
+
+For a `command` document, the push owns every `metadata.properties` entry whose name starts with `ocx-mirror:`. It removes those the document brings and writes `ocx-mirror:sbom-source` itself. An upstream document is attested byte for byte, so its own labels stay. The `--sbom-dir` file is read only when the spec names a `command` and the upstream has no SBOM for that platform. A `command` document must be CycloneDX, and an SPDX one fails as invalid.
+
+### Upstream SBOM resolution {#sbom-resolution}
+
+Inside a [url-index source](#url-index-source), the `sbom` of the asset resolved for the platform wins, else the version's `sbom`. From `sbom.assets`, the patterns of `platforms.<P>` apply when present, else `default`. Patterns match the version's asset names exactly as [`assets`](#assets) does.
+
+| Matches | Result |
+|---------|--------|
+| 0 | No upstream SBOM from this route |
+| 1 | That asset is the upstream SBOM |
+| 2 or more | The version fails: `sbom.assets matched N assets for <P>` |
+
+A url-index SBOM and an `sbom.assets` match for the same platform fail the version too: `two upstream SBOMs for <P>`. A failed version is dropped from the plan, with an error in the log. A local `package sync` skips it and exits 1, unless the version is already published. The resolved reference is recorded per platform in [`plan.json`](./plan-json.md#fields).
+
+The document is downloaded through the same SSRF floor as asset downloads, applied again on every redirect. The size cap is 15 MiB, enforced while streaming and never from `Content-Length`. A `sha256` is checked when given. The format is read from the document:
+
+- CycloneDX JSON, spec 1.5 to 1.7 (`bomFormat` is `CycloneDX`).
+- SPDX JSON (`spdxVersion` starts with `SPDX-2.`).
+
+Anything else, an oversized document or a digest mismatch fails with exit 65. A refused host, a failed transfer or a non-success status fails with exit 69. The message names the URL and the reason. In `pipeline push` the code belongs to the failed platform's entry in `run-summary.json` (reason `sbom_error` for 69), and the platform is not pushed. Only a failure to attest an SPDX document after the push leaves the platform published without it. The `pipeline push` process then exits 1 like any red platform.
+
+The upstream SBOM fetch is anonymous. A reference whose URL carries user information or does not parse is refused when the reference is resolved: the version fails with `sbom_ambiguous`, exit 65. Plain `http` is refused unless a `sha256` pins the document, with exit 69. An SBOM host that needs a credential is not supported and fails with exit 69. `url_rewrite` applies only to an SBOM matched through `sbom.assets`, because that SBOM is a release asset. A url-index `sbom` URL is never rewritten.
+
+### The command {#sbom-command}
+
+`command` runs in its own `sbom` job of a [generated workflow](./cli.md#pipeline-generate-ci), once the bundle is extracted, with no registry token and no signing permission. A local [`package sync`](./cli.md#sync) runs it in-process instead. The argv is the spec's list verbatim: no shell, no substitution. The working directory is the extracted package content, so a relative program or script path in `command` resolves there. Reference a script kept in the spec repository by absolute path, or use a tool found on `PATH`, such as `uvx`.
+
+The environment is cleared, and only `PATH`, `TMPDIR`, `LANG`, `LC_ALL` and `OCX_HOME` pass through when set. `HOME` and the `XDG_*` directories point at fresh directories created for that one command. No registry token, `OCX_AUTH_*` variable or `GITHUB_TOKEN` reaches it. This is an environment filter and not a sandbox.
+
+In CI the job boundary isolates the command. In a local `package sync` it runs with the operator's own trust. A process of the same user can still read the parent's environment and home directory. The command receives the six `OCX_MIRROR_SBOM_*` variables, listed in the [environment reference](./environment.md#sbom-variables).
+
+The command writes its document to a private staging path, and only the validated document is published. Any other file it writes beside that path is discarded. The command's stdout appears on the mirror's own stderr, so print anything that must reach the job log there. Its stderr is kept only for the failure message.
+
+Exit 0 and a document that passes the CycloneDX 1.5 to 1.7 check is accepted. Each of these fails the (version, platform), and the message names which one happened. The per-platform error code is 65. `pipeline sbom` exits 65. `package sync` exits 1, the aggregating code for a failed package, and the report carries the 65:
+
+- A non-zero exit.
+- A timeout.
+- No output file.
+- An output file that is not valid CycloneDX JSON.
+
+On timeout, Unix kills the command's whole process group. Off Unix only the command's own process is killed, and any child it started keeps running.
+
+### Minimal generator {#sbom-minimal}
+
+The minimal generator writes a deterministic CycloneDX 1.6 document: components are sorted and `metadata.timestamp` is the build timestamp the push already records.
+
+- `metadata.tools.components[0]` is the application `ocx-mirror` with its version. `metadata.properties` carries `ocx-mirror:sbom-source` set to `generated`, so the document says the mirror produced it.
+- `metadata.component` is the package, with a `pkg:oci` purl. The purl carries the manifest digest when it is known, as in a backfill.
+- Release-asset sources add one `file` component per upstream asset used for that platform, with its SHA-256 and a `distribution` external reference.
+- PyPI sources add one `library` component per wheel of the resolved lock, with a `pkg:pypi` purl, the lock's SHA-256 and a `distribution` reference.
+
+### OCX dependencies {#sbom-dependencies}
+
+Every CycloneDX SBOM the mirror attests, whether generated, from the command or from the upstream, lists the package's OCX dependencies. Each dependency is a component named by digest, `pkg:oci/<name>@sha256%3A<hex>?repository_url=<registry/repo>`, where `<name>` is the last path segment of the repository. The package gets a `dependencies` edge to it. For PyPI the dependency is the pinned interpreter package.
+
+The dependency's own SBOM is never embedded. A component that already has that purl is not added again, and only the edge is. A document with no OCX dependencies is attested byte for byte.
+
+An upstream SPDX document for a package with OCX dependencies fails that version with exit 65. The message names `sbom.command` as the fix, because the mirror does not edit SPDX.
+
+### Backfill {#sbom-backfill}
+
+[`pipeline sign`](./cli.md#pipeline-sign) with an `sbom:` block also attests an SBOM for every published (tag, platform) that has none, in the same source order. A PyPI source has no upstream SBOM to find there. The dispatch modes that run it are described under [`pipeline generate ci`](./cli.md#pipeline-generate-ci-sbom). With `sbom.command` they are three jobs: one pulls the packages with the registry credential, one runs the command with no credential, and one signs and attests.
 
 ## `notify` {#notify}
 
@@ -1539,7 +1689,7 @@ Because the suffix comes from the directory alone, **a directory may hold only o
 
 Every generated pipeline invocation in a nested spec's workflows names its own spec explicitly — `pipeline plan --spec buildifier/mirror.yml`, and likewise for `prepare`, `push`, `describe`, `announce`, `patch`, `cascade`. The root spec's invocations never carry `--spec`: its path is exactly what every subcommand already defaults to, which is what keeps the root workflows byte-identical.
 
-**`--repo-root`.** Generated files are written under `--repo-root`, and every filename above is computed relative to it. Left unset, it defaults to the deepest directory every `--spec` given shares — for a single spec that is simply its parent directory, so `generate ci --spec /elsewhere/repo/mirror.yml` still writes into that repository rather than the current directory. A spec that does not resolve under `--repo-root` (explicit or inferred) is rejected with exit 64, naming `--repo-root` as the fix.
+**`--repo-root`.** Generated files are written under `--repo-root`, and every filename above is computed relative to it. Left unset, it defaults to the deepest directory every `--spec` given shares — for a single spec that is simply its parent directory, so `generate ci --spec /elsewhere/repo/mirror.yml` still writes into that repository rather than the current directory. A spec that does not resolve under `--repo-root` (explicit or inferred) is rejected with exit 64, naming `--repo-root` as the fix. A spec path (relative to `--repo-root`) with a character outside `[A-Za-z0-9._@+/-]`, or whose first character is `-`, is rejected with exit 64 too: the path is spelled unquoted in the generated `run:` lines and in the workflow file names.
 
 **CI triggers per spec.** The root spec's workflow keeps the repository-wide trigger list it has always had (its own spec file, `scripts/**`, `tests/**`, `metadata*.json`) plus its own workflow file. A nested spec's workflow instead triggers only on its own subtree — `buildifier/**` plus `.github/workflows/mirror-buildifier.yml` — never the repository-wide list, so editing `buildozer/` never wakes `buildifier`'s workflow. The generated `describe-<dir>.yml` follows the same rule for its own triggers (`CATALOG.md` / `logo.*` at the root, `<dir>/**` when nested); `patch-<dir>.yml`, `cascade-<dir>.yml` and `announce-from-registry-<dir>.yml` have no path triggers at all — they are dispatched, or run on a timer when their spec opts in ([`cascade.schedule`](#cascade), [`announce.schedule`](#announce)). Each carries a distinct `name:` — sibling `describe` workflows sharing a name would share a `concurrency.group` too, since it keys on `github.workflow`.
 

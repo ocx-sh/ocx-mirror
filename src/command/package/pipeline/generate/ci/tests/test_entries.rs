@@ -245,8 +245,9 @@ platforms:
     let scripts = [
         ("version matrix loop", version_matrix_loop.to_string()),
         ("test run steps", render_test_run_steps(&legs, false)),
-        ("env target resolve", test_target_resolve_script(true).to_string()),
-        ("archive target resolve", test_target_resolve_script(false).to_string()),
+        ("env target resolve", test_target_resolve_script(true, true)),
+        ("bare env target resolve", test_target_resolve_script(true, false)),
+        ("archive target resolve", test_target_resolve_script(false, false)),
     ];
 
     let mut scanned = 0;
@@ -267,9 +268,9 @@ platforms:
         }
     }
     // Non-vacuity: 3 in the version-matrix loop, 6 in the per-test loop,
-    // 3 in the env resolve block. A restructure that empties a slice must
+    // 3 in each of the two env resolve variants. A restructure that empties a slice must
     // fail here rather than pass by scanning nothing.
-    assert_eq!(scanned, 12, "expected every known jq capture to be scanned");
+    assert_eq!(scanned, 15, "expected every known jq capture to be scanned");
 }
 
 // ── Per-version platform-set filter in the test loop ──────────────────────
@@ -288,4 +289,137 @@ fn workflow_test_loop_skips_versions_outside_platform_set() {
         template.contains("if [ -z \"${IN_SET}\" ]; then"),
         "test loop must `continue` when the platform is not in the version's set"
     );
+}
+
+// ── Env resolve: native Linux leg vs. a `+libc.glibc` env entry ───────────
+
+/// Run the env resolve snippet under bash with `matrix.*` substituted against
+/// a fake `bundles/V/env-manifest.json`; returns the `METADATA` it resolved.
+fn resolved_env_metadata(platform: &str, container_libc: &str, entries: &[(&str, &str)]) -> String {
+    resolved_env_metadata_of(
+        test_target_resolve_script(true, true),
+        platform,
+        container_libc,
+        entries,
+    )
+}
+
+/// [`resolved_env_metadata`] over an explicit snippet, so a test can render the
+/// bare-wheels variant or mutate the lookup.
+fn resolved_env_metadata_of(snippet: String, platform: &str, container_libc: &str, entries: &[(&str, &str)]) -> String {
+    let dir = tempdir().unwrap();
+    let version_dir = dir.path().join("bundles/1.0.0");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let envs: Vec<String> = entries
+        .iter()
+        .map(|(plat, meta)| format!(r#"{{"platform":"{plat}","metadata_path":"{meta}","layers":[]}}"#))
+        .collect();
+    std::fs::write(
+        version_dir.join("env-manifest.json"),
+        format!(r#"{{"envs":[{}]}}"#, envs.join(",")),
+    )
+    .unwrap();
+
+    let snippet = snippet
+        .replace("${{ matrix.platform }}", platform)
+        .replace("${{ matrix.container_libc }}", container_libc);
+    let script = format!("set -euo pipefail\nVERSION=1.0.0\n{snippet}\nprintf '%s' \"${{METADATA}}\"\n");
+    let output = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .current_dir(dir.path())
+        .output()
+        .expect("the resolve snippet must run under bash");
+    assert!(
+        output.status.success(),
+        "resolve snippet failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn native_linux_leg_resolves_the_glibc_env_entry() {
+    // Regression (e2e run 46791080154): wheels keys `linux/amd64+libc.glibc`
+    // make `prepare` write entries with that platform, while the native leg's
+    // bare `linux/amd64` matched none — METADATA fell back to the version
+    // directory and `ocx package test` died with "Is a directory".
+    let metadata = resolved_env_metadata(
+        "linux/amd64",
+        "",
+        &[
+            ("linux/amd64+libc.musl", "musl.json"),
+            ("linux/amd64+libc.glibc", "glibc.json"),
+        ],
+    );
+    assert_eq!(metadata, "bundles/1.0.0/glibc.json");
+}
+
+#[test]
+fn native_linux_leg_still_resolves_a_featureless_env_entry() {
+    let metadata = resolved_env_metadata("linux/amd64", "", &[("linux/amd64", "plain.json")]);
+    assert_eq!(metadata, "bundles/1.0.0/plain.json");
+}
+
+#[test]
+fn native_non_linux_leg_stays_bare() {
+    let metadata = resolved_env_metadata(
+        "darwin/arm64",
+        "",
+        &[
+            ("darwin/arm64+libc.glibc", "wrong.json"),
+            ("darwin/arm64", "plain.json"),
+        ],
+    );
+    assert_eq!(metadata, "bundles/1.0.0/plain.json");
+}
+
+#[test]
+fn a_platform_key_with_its_own_feature_is_left_alone() {
+    let metadata = resolved_env_metadata(
+        "linux/amd64+libc.musl",
+        "",
+        &[
+            ("linux/amd64+libc.glibc", "glibc.json"),
+            ("linux/amd64+libc.musl", "musl.json"),
+        ],
+    );
+    assert_eq!(metadata, "bundles/1.0.0/musl.json");
+}
+
+#[test]
+fn native_linux_leg_of_a_libc_stamped_spec_resolves_a_bare_entry() {
+    // Pure wheels (default filter) under a libc-stamped key still publish a
+    // bare-platform entry; the `$p` half of the lookup must serve it.
+    let metadata = resolved_env_metadata("linux/amd64", "", &[("linux/amd64", "plain.json")]);
+    assert_eq!(metadata, "bundles/1.0.0/plain.json");
+}
+
+#[test]
+fn exact_match_lookup_mutation_misses_the_bare_entry() {
+    // Mutation check for the test above: with the `$p` half of the jq dropped,
+    // the same bare-only manifest resolves nothing, so the test above is not
+    // passing vacuously.
+    let original = test_target_resolve_script(true, true);
+    let mutated = original.replace(" + [.envs[] | select(.platform == $p)]", "");
+    assert_ne!(mutated, original, "the mutation must change the snippet");
+    let metadata = resolved_env_metadata_of(mutated, "linux/amd64", "", &[("linux/amd64", "plain.json")]);
+    assert_eq!(metadata, "bundles/1.0.0/");
+}
+
+#[test]
+fn bare_wheels_spec_keeps_the_native_linux_leg_bare() {
+    let snippet = test_target_resolve_script(true, false);
+    assert!(
+        !snippet.contains("linux/*"),
+        "no native-glibc branch without a libc key"
+    );
+    // A glibc-stamped entry is not looked up; the bare one is found.
+    let metadata = resolved_env_metadata_of(
+        snippet,
+        "linux/amd64",
+        "",
+        &[("linux/amd64+libc.glibc", "wrong.json"), ("linux/amd64", "plain.json")],
+    );
+    assert_eq!(metadata, "bundles/1.0.0/plain.json");
 }

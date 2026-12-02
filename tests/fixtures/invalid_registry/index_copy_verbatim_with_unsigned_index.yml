@@ -1,0 +1,15 @@
+# `index_copy: verbatim` serves the upstream index byte for byte; `unsigned_index: true` withholds its signature,
+# so the upstream signature could not cover what is served.
+# expect: cannot combine with `unsigned_index: true`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+unsigned_index: true
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_copy: verbatim
+    index_signature: enforce

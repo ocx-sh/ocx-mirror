@@ -111,6 +111,13 @@ pub struct EnvLayer {
     pub package_name: String,
     /// The source wheel `sha256` (hex, no prefix).
     pub wheel_sha256: String,
+    /// The pinned wheel version, for the SBOM. Empty in a manifest written
+    /// before the field existed; such a layer is left out of the SBOM.
+    #[serde(default)]
+    pub wheel_version: String,
+    /// The wheel's download URL, for the SBOM. Empty as `wheel_version` is.
+    #[serde(default)]
+    pub wheel_url: String,
 }
 
 /// One prepared env package: its metadata plus ordered wheel layers.
@@ -397,6 +404,8 @@ async fn prepare_env_task(
             path: layer.layer_path.clone(),
             package_name: wheel.package_name.clone(),
             wheel_sha256: wheel.sha256.clone(),
+            wheel_version: wheel.version.clone(),
+            wheel_url: wheel.url.to_string(),
         })
         .collect();
 

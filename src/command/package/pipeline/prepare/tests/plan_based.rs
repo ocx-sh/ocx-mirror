@@ -50,6 +50,7 @@ fn asset_entry(platform: &str, name: &str) -> PlanAssetEntry {
         asset_name: name.to_string(),
         url: url::Url::parse(&format!("https://example.com/{name}")).unwrap(),
         digest: None,
+        sbom: None,
     }
 }
 

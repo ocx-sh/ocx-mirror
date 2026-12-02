@@ -24,7 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from src.helpers import PROJECT_ROOT, push_stub_ocx_package
+from src.helpers import PROJECT_ROOT, fetch_manifest, push_stub_ocx_package
+from src.static_index import TreePackage, TreeTag, write_published_index_tree
 
 FIXTURE_WHEEL = (
     PROJECT_ROOT / "tests" / "fixtures" / "wheels" / "console_pkg-1.0.0-py3-none-any.whl"
@@ -96,6 +97,11 @@ def _run_mirror(mirror_binary: Path, args: list[str], env: dict[str, str]) -> su
     return subprocess.run([str(mirror_binary), *args], capture_output=True, text=True, env=full_env)
 
 
+def _prepare_env(registry: str, real_ocx_binary: Path) -> dict[str, str]:
+    """Env of a prepare run: the interpreter's candidates are read through the real `ocx`."""
+    return {"OCX_INSECURE_REGISTRIES": registry, "OCX_BINARY_PIN": str(real_ocx_binary)}
+
+
 def _fetch_index(registry: str, repository: str, tag: str) -> dict:
     request = urllib.request.Request(
         f"http://{registry}/v2/{repository}/manifests/{tag}",
@@ -122,7 +128,7 @@ def _prepare_and_push(
 
     bundles_dir = tmp_path / "bundles"
     junit_dir = tmp_path / "junit"
-    env = {"OCX_INSECURE_REGISTRIES": registry}
+    env = _prepare_env(registry, real_ocx_binary)
 
     prepare_result = _run_mirror(
         mirror_binary,
@@ -161,7 +167,7 @@ def _prepare_and_push(
             "--write-summary",
             str(summary_path),
         ],
-        {**env, "OCX_BINARY_PIN": str(real_ocx_binary)},
+        env,
     )
     assert push_result.returncode == 0, f"push failed: {push_result.stdout}\n{push_result.stderr}"
     return json.loads(summary_path.read_text())
@@ -322,3 +328,100 @@ platforms:
     platform = index["manifests"][0]["platform"]
     assert platform["os"] == "linux" and platform["architecture"] == "amd64", platform
     assert "os.features" not in platform, f"featureless key must serialize no os.features: {platform}"
+
+
+def test_interpreter_named_through_an_index_published_registry_resolves_like_ocx_does(
+    mirror_binary: Path,
+    real_ocx_binary: Path,
+    registry: str,
+    tmp_path: Path,
+) -> None:
+    """The interpreter's registry name need not be an OCI host: `ocx.sh` is an
+    index whose entries redirect to the physical repository. Prepare resolves
+    the interpreter's per-platform leaves the way `ocx` does (config `index`),
+    and pins the identifier the spec wrote, not the physical repository.
+
+    Regression: prepare asked `<registry>/v2/...` directly, so the documented
+    `interpreter_package: "ocx.sh/..."` failed with `manifest not found`.
+    """
+    unique = uuid.uuid4().hex[:8]
+    logical_registry = "idx.test"
+    package = f"python/cpython-idx-{unique}"
+
+    push_stub_ocx_package(real_ocx_binary, registry, f"{package}:3.13.1", tmp_path / "push-setup")
+    digest, index_bytes = fetch_manifest(registry, package, "3.13.1")
+    index_root = tmp_path / "index"
+    write_published_index_tree(
+        index_root,
+        [
+            TreePackage(
+                name=package,
+                physical_repository=f"oci://{registry}/{package}",
+                tags=[TreeTag("3.13.1", digest)],
+                dispatch_objects={digest: index_bytes},
+            )
+        ],
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[registries."{logical_registry}"]\n'
+        f'index = "{index_root.as_uri()}"\n'
+        f'trusted_hosts = ["{registry.split(":", 1)[0]}"]\n'
+    )
+
+    wheel_bytes = FIXTURE_WHEEL.read_bytes()
+    wheel = "console_pkg-1.0.0-py3-none-any.whl"
+    index_url, server = _serve_files({wheel: wheel_bytes})
+    try:
+        spec = tmp_path / "mirror.yml"
+        spec.write_text(
+            f"""name: acme-libc-app
+target:
+  registry: {registry}
+  repository: idx-app-{unique}
+
+source:
+  type: pylock
+  path: pylock.toml
+
+python:
+  version: "3.13.1"
+  abi: cp313
+  interpreter_package: "{logical_registry}/{package}:3.13.1"
+
+build_timestamp: none
+
+wheels:
+  "linux/amd64": ~
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+    containers:
+      - image: debian:12
+"""
+        )
+        (tmp_path / "pylock.toml").write_text(
+            _pylock([(wheel, f"{index_url}/{wheel}", hashlib.sha256(wheel_bytes).hexdigest())])
+        )
+        bundles = tmp_path / "bundles"
+        result = _run_mirror(
+            mirror_binary,
+            ["package", "pipeline", "prepare", "--spec", str(spec), "--version", "1.0.0", "--work-dir", str(bundles)],
+            {
+                **_prepare_env(registry, real_ocx_binary),
+                "OCX_CONFIG": str(config),
+                "OCX_HOME": str(tmp_path / "ocx-home"),
+            },
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 0, f"prepare failed: {result.stderr}"
+    pins = json.loads((bundles / "1.0.0" / "linux_amd64" / "metadata.json").read_text())["dependencies"]
+    identifiers = [dep["identifier"] for dep in pins]
+    assert len(identifiers) == 1 and identifiers[0].startswith(f"{logical_registry}/{package}"), (
+        f"the pin keeps the spec's identifier, not the physical repository: {identifiers}"
+    )
+    assert "@sha256:" in identifiers[0], f"the pin is a digest: {identifiers}"
+    assert not identifiers[0].endswith(f"@{digest}"), f"the pin is a platform leaf, not the tag's index digest: {identifiers}"

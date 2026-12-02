@@ -213,3 +213,44 @@ fn a_tag_the_source_dropped_lives_at_the_destination_forever() {
         ]
     );
 }
+
+/// A platform subset pushes its own image index, so the root must name that
+/// digest: a root naming the upstream's would point at a dispatch object the
+/// mirror never wrote (C-033).
+#[test]
+fn an_overridden_tag_names_the_subset_digest_and_keeps_its_sibling_fields() {
+    let upstream = digest("upstream");
+    let subset = digest("subset");
+    let mut root = source_value(&[("3.28.1", &upstream), ("3.27.0", &upstream)]);
+    let replaced = BTreeMap::from([("3.28.1".to_string(), subset.clone())]);
+
+    override_tag_contents(&mut root, &replaced).expect("the tag is in the root");
+
+    assert_eq!(root["tags"]["3.28.1"]["content"], json!(subset.to_string()));
+    assert_eq!(root["tags"]["3.28.1"]["observed"], json!("2026-08-14T00:00:00Z"));
+    assert_eq!(
+        root["tags"]["3.27.0"]["content"],
+        json!(upstream.to_string()),
+        "a tag the subset did not replace keeps its content"
+    );
+}
+
+#[test]
+fn an_override_for_a_tag_the_root_does_not_carry_is_refused() {
+    let mut root = source_value(&[("3.28.1", &digest("upstream"))]);
+    let replaced = BTreeMap::from([("9.9.9".to_string(), digest("subset"))]);
+
+    let error = override_tag_contents(&mut root, &replaced).expect_err("an unknown tag is refused");
+
+    assert!(matches!(error, MirrorError::ExecutionFailed(_)), "{error:?}");
+}
+
+#[test]
+fn no_override_leaves_the_root_as_it_is() {
+    let mut root = source_value(&[("3.28.1", &digest("upstream"))]);
+    let before = root.clone();
+
+    override_tag_contents(&mut root, &BTreeMap::new()).expect("nothing to replace");
+
+    assert_eq!(root, before);
+}

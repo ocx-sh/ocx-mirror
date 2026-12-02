@@ -1,0 +1,28 @@
+# Mirror spec: pypi source with libc-stamped wheels keys. Its native Linux
+# test legs declare glibc to find the `+libc.glibc` env entries prepare writes.
+name: pycowsay
+target:
+  registry: ocx.sh
+  repository: pycowsay
+
+source:
+  type: pypi
+  package: pycowsay
+
+python:
+  version: "3.13.1"
+  abi: cp313
+  interpreter_package: "ocx.sh/python/cpython:3.13.1"
+  lock:
+    extras:
+      - cli
+
+wheels:
+  "linux/amd64+libc.glibc": ~
+  "linux/arm64+libc.glibc": ~
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+  linux/arm64:
+    runner: ubuntu-24.04-arm

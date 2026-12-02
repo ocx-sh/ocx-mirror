@@ -1,0 +1,14 @@
+# The lifetime is 1..=366 days.
+# expect: index_expires_in_days: 367 is out of range
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+index_sign:
+  key: env://MIRROR_SIGNING_KEY
+index_expires_in_days: 367
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream

@@ -1,0 +1,14 @@
+# Signing every index and publishing one unsigned contradict each other.
+# expect: contradicts `unsigned_index: true`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+index_sign:
+  key: env://MIRROR_SIGNING_KEY
+unsigned_index: true
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream

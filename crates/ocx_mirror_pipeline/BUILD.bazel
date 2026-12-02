@@ -25,6 +25,7 @@ rust_library(
         "//crates/ocx_mirror_error",
         "//crates/ocx_mirror_http",
         "//crates/ocx_mirror_report",
+        "//crates/ocx_mirror_source",
         "//crates/ocx_mirror_spec",
     ],
 )
@@ -52,6 +53,7 @@ rust_library(
         "//crates/ocx_mirror_error:ocx_mirror_error_jsonschema",
         "//crates/ocx_mirror_http",
         "//crates/ocx_mirror_report",
+        "//crates/ocx_mirror_source:ocx_mirror_source_jsonschema",
         "//crates/ocx_mirror_spec:ocx_mirror_spec_jsonschema",
     ],
 )
@@ -70,8 +72,10 @@ rust_test(
     # runs while it is changed (its `RestoreCwd` puts it back, on panic too).
     args = ["--test-threads=1"],
     crate = ":ocx_mirror_pipeline",
-    # `CARGO_MANIFEST_DIR/../../tests/fixtures`, resolved in the runfiles tree.
-    data = ["//:test_fixtures"],
+    # `CARGO_MANIFEST_DIR/../../tests/fixtures`, resolved in the runfiles tree;
+    # the sources are there too, for the case that reads its own production
+    # file (`registry_sync::index_check::tests::trust_roots_never_read_the_cache_root`).
+    data = ["//:test_fixtures"] + glob(["src/**/*.rs"]),
     rustc_env = {"CARGO_MANIFEST_DIR": "crates/ocx_mirror_pipeline"},
     deps = all_crate_deps(
         cargo_only = True,

@@ -121,6 +121,36 @@ pub fn rewrite_root(raw: &[u8], pointer: &str) -> Result<Vec<u8>, MirrorError> {
     Ok(serialize_root(&document))
 }
 
+/// Point the root's tags at the image indexes a platform subset pushed
+/// instead of the upstream's: each `tag -> digest` entry of `replaced`
+/// replaces that tag's `content`.
+///
+/// # Errors
+///
+/// [`MirrorError::ExecutionFailed`] when `replaced` names a tag the root does
+/// not carry.
+///
+/// Only `content` is rewritten: a tag's other fields (`observed`, `yanked`,
+/// `ephemeral`) do not derive from the content digest, so they ride through.
+pub fn override_tag_contents(
+    root: &mut serde_json::Value,
+    replaced: &BTreeMap<String, Digest>,
+) -> Result<(), MirrorError> {
+    for (tag, digest) in replaced {
+        let entry = root
+            .get_mut("tags")
+            .and_then(|tags| tags.get_mut(tag))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or_else(|| {
+                refused(format!(
+                    "the root carries no tag '{tag}' to point at its platform subset"
+                ))
+            })?;
+        entry.insert("content".to_string(), serde_json::Value::String(digest.to_string()));
+    }
+    Ok(())
+}
+
 /// The mirror's own `tags{}` merge — **the guard that makes writes additive**
 /// (C-047).
 ///
@@ -428,6 +458,11 @@ async fn publish_atomically(
         let mut temporary = tempfile::NamedTempFile::new_in(&parent)?;
         std::io::Write::write_all(&mut temporary, &bytes)?;
         temporary.as_file().sync_data()?;
+        // `NamedTempFile` is 0600; the served tree is read by the web server's user.
+        #[cfg(unix)]
+        temporary
+            .as_file()
+            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
         ocx_util::fs::persist_temp_file(temporary, &target)
     })
     .await
@@ -619,6 +654,8 @@ pub async fn write_config_json(store: &IndexStore, as_name: &str) -> Result<(), 
 /// and the mirror serves a stale digest silently — and the tag union makes that
 /// permanent, since after any union `local ⊇ source` holds unconditionally.
 ///
+/// `resigned_as` is `resign.publisher` for a re-signing source, `None` otherwise.
+///
 /// `local_root` must be read with `IndexStore::read_root_uncatalogued`, never
 /// `read_root`: on a root/catalog straddle `read_root` opens its own
 /// `begin_catalog_transaction` on the same key — a self-deadlock that blocks
@@ -630,6 +667,7 @@ pub fn should_skip(
     source_root: &IndexRoot,
     local_root: Option<&RootReadResult>,
     catalog: &CatalogIndex,
+    resigned_as: Option<&serde_json::Value>,
 ) -> bool {
     // 1. the root exists.
     let Some(local) = local_root else {
@@ -658,21 +696,37 @@ pub fn should_skip(
 
     // 4. the package-level fields match. An unparseable document on either
     // side is "not skipped": the copy path then reports it properly.
-    match (package_fields(source_bytes), package_fields(&local.bytes)) {
+    match (
+        package_fields(source_bytes, resigned_as),
+        package_fields(&local.bytes, resigned_as),
+    ) {
         (Some(source), Some(local)) => source == local,
         _ => false,
     }
 }
 
-/// A root document with the two mirror-owned keys removed — the fields the
-/// merge copies from the source verbatim, and therefore the ones a skip
-/// decision has to compare.
-fn package_fields(bytes: &[u8]) -> Option<serde_json::Map<String, serde_json::Value>> {
+/// A root document with the mirror-owned keys removed — the fields the merge
+/// copies from the source verbatim, and therefore the ones a skip decision has
+/// to compare.
+///
+/// `resigned_as` is the `publishers` entry a re-signing mirror appends
+/// (`resign::append_publisher`): it is removed from both sides, so the local
+/// list the mirror added it to compares equal to the upstream's, while any
+/// other `publishers` change still differs.
+fn package_fields(
+    bytes: &[u8],
+    resigned_as: Option<&serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let serde_json::Value::Object(mut fields) = serde_json::from_slice(bytes).ok()? else {
         return None;
     };
     fields.remove("tags");
     fields.remove("repository");
+    if let Some(own) = resigned_as
+        && let Some(publishers) = fields.get_mut("publishers").and_then(serde_json::Value::as_array_mut)
+    {
+        publishers.retain(|entry| entry != own);
+    }
     Some(fields)
 }
 

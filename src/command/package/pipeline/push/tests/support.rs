@@ -46,6 +46,8 @@ pub fn run_push_cmd(
         bundles_dir,
         junit_dir,
         write_summary: summary_path,
+        sbom_dir: None,
+        plan: None,
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async { cmd.execute(&printer).await })
@@ -140,6 +142,7 @@ pub fn version_summary(version: &str, status: VersionStatus, pushed: &[&str], ta
         test_failures: vec![],
         platforms_excluded: vec![],
         layer_reuse: LayerReuse::default(),
+        sbom_sources: Default::default(),
     }
 }
 
@@ -179,6 +182,8 @@ pub fn env_layer(name: &str) -> crate::pipeline::python_prepare::EnvLayer {
         path: PathBuf::from(format!("{name}.tar.zst")),
         package_name: name.to_string(),
         wheel_sha256: "1".repeat(64),
+        wheel_version: "1.0".to_string(),
+        wheel_url: format!("https://files.example/{name}-1.0.whl"),
     }
 }
 

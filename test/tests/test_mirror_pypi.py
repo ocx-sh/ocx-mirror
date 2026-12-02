@@ -177,12 +177,13 @@ def _write_executable(path: Path, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _write_ocx_pull_stub(tmp_path: Path, interpreter_package: str) -> Path:
+def _write_ocx_pull_stub(tmp_path: Path, interpreter_package: str, inspect_with: Path | None = None) -> Path:
     """Stub for `materialize_interpreter`'s `ocx package pull` subprocess call.
 
     Echoes a canned JSON mapping straight to a local directory that already
     contains `content/bin/python3` — no registry interaction, mirrors
-    `lock_derive.rs`'s own unit-test stub.
+    `lock_derive.rs`'s own unit-test stub. `inspect_with` hands `package
+    inspect` (prepare's candidate read, which needs a registry) to a real `ocx`.
     """
     interpreter_root = tmp_path / "interpreter-root"
     bin_dir = interpreter_root / "content" / "bin"
@@ -191,7 +192,8 @@ def _write_ocx_pull_stub(tmp_path: Path, interpreter_package: str) -> Path:
 
     stub = tmp_path / "ocx-pull-stub.sh"
     payload = json.dumps({"schema_version": 1, "paths": {interpreter_package: str(interpreter_root)}})
-    _write_executable(stub, f"#!/bin/sh\necho '{payload}'\n")
+    delegate = f'case " $* " in *" inspect "*) exec "{inspect_with}" "$@";; esac\n' if inspect_with else ""
+    _write_executable(stub, f"#!/bin/sh\n{delegate}echo '{payload}'\n")
     return stub
 
 
@@ -588,9 +590,8 @@ def test_plan_then_prepare_produces_env_bundle(
     unique = uuid.uuid4().hex[:8]
     package = "console-pkg"
 
-    # `resolve_interpreter_dependencies` (prepare) fetches the interpreter's
-    # manifest digest directly against the registry (in-process OCI client
-    # call, not a subprocess) — push a throwaway stand-in for real.
+    # Prepare reads the interpreter's leaf candidates through `ocx package
+    # inspect` against the registry — push a throwaway stand-in for real.
     interpreter_ref = f"python/cpython-pypi-{unique}:3.13.1"
     push_stub_ocx_package(real_ocx_binary, registry, interpreter_ref, tmp_path / "push-setup")
     interpreter_package = f"{registry}/{interpreter_ref}"
@@ -605,7 +606,7 @@ def test_plan_then_prepare_produces_env_bundle(
         wheels={wheel_filename: wheel_bytes},
     )
     try:
-        ocx_stub = _write_ocx_pull_stub(tmp_path, interpreter_package)
+        ocx_stub = _write_ocx_pull_stub(tmp_path, interpreter_package, inspect_with=real_ocx_binary)
         wheel_url = f"{index}/wheels/{wheel_filename}"
         uv_stub = _write_uv_stub(
             tmp_path,

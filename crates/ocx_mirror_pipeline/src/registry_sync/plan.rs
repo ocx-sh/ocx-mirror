@@ -109,7 +109,7 @@ pub struct SourcePlan {
     /// The source's `as:` value — its output subtree and `{registry}`
     /// expansion.
     pub as_name: String,
-    /// The exact bytes to hand [`super::cache::record_digest`] after a fully
+    /// The exact bytes to hand [`super::cache::record_published`] after a fully
     /// successful run — the source catalog's digest **and** a fingerprint of
     /// the mirrored catalog this run read.
     ///
@@ -142,6 +142,9 @@ pub struct SourcePlan {
 /// Network work belongs to the caller: this is pure over an already-fetched
 /// catalog, so the whole pre-flight can run for every source before a byte
 /// moves.
+///
+/// `catalog_digest` is the source half of the short-circuit key: the catalog's
+/// digest, folded with the signing fingerprint by [`short_circuit_key`].
 ///
 /// # Errors
 ///
@@ -366,6 +369,18 @@ pub fn short_circuit(
 ) -> bool {
     recorded_digest == Some(cache_record(source_catalog_digest, local_catalog).as_str())
         && filtered.iter().all(|name| local_catalog.contains_key(name))
+}
+
+/// The source-side half of the short-circuit key: the catalog digest, and
+/// [`super::served_index::signing_fingerprint`] when there is one. An empty
+/// `signing` returns `catalog_digest` unchanged, so no existing record stops
+/// matching.
+pub fn short_circuit_key(catalog_digest: &str, signing: &str) -> String {
+    if signing.is_empty() {
+        catalog_digest.to_string()
+    } else {
+        format!("{catalog_digest} {signing}")
+    }
 }
 
 /// What a fully successful run records, and what [`short_circuit`] rebuilds to

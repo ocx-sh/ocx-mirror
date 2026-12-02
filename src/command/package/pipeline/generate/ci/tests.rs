@@ -13,6 +13,8 @@
 #[path = "tests/support.rs"]
 mod support;
 
+#[path = "tests/backfill.rs"]
+mod backfill;
 #[path = "tests/container_legs.rs"]
 mod container_legs;
 #[path = "tests/credentials.rs"]
@@ -33,6 +35,10 @@ mod leg_parity;
 mod multi_spec;
 #[path = "tests/notify.rs"]
 mod notify;
+#[path = "tests/sbom.rs"]
+mod sbom;
+#[path = "tests/sbom_hardening.rs"]
+mod sbom_hardening;
 #[path = "tests/script_paths.rs"]
 mod script_paths;
 #[path = "tests/sign.rs"]

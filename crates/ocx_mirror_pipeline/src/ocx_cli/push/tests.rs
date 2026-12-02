@@ -206,3 +206,38 @@ fn push_retries_stop_at_the_budget_handed_in() {
     );
     assert!(error.contains("gave up after 3 attempt(s)"), "got: {error}");
 }
+
+#[test]
+fn a_cyclonedx_push_gains_the_sbom_flag_after_the_signing_tail() {
+    let mut args = build_push_args(
+        "linux/amd64",
+        "ghcr.io/o/r:1",
+        &["/b/bundle.tar.xz"],
+        None,
+        &BTreeMap::new(),
+        false,
+        None,
+    )
+    .expect("argv");
+    let before = args.clone();
+    append_sbom_args(&mut args, Path::new("/tmp/ocx-mirror-sbom-x.json")).expect("utf-8 path");
+    assert_eq!(args[..before.len()], before[..], "the existing words are untouched");
+    assert_eq!(args[before.len()..], ["--sbom", "/tmp/ocx-mirror-sbom-x.json"]);
+}
+
+/// The child spawned here signs nothing, so the runner's ambient signing secrets stay out.
+#[cfg(unix)]
+#[test]
+fn an_unsigned_push_never_hands_the_ambient_signing_secrets_to_its_child() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+    let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _ = rt.block_on(push_once(&script, &[], Duration::from_secs(5), None));
+    assert_eq!(
+        ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+        Some("token=[] password=[]"),
+        "a child that signs nothing must not inherit the runner's signing secrets",
+    );
+}

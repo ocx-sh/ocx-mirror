@@ -1,0 +1,16 @@
+# `index_copy: verbatim` serves the upstream index byte for byte; `index_sign` would write a second signature beside it,
+# so the upstream signature could not cover what is served.
+# expect: cannot combine with `index_sign`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+index_sign:
+  key: env://MIRROR_SIGNING_KEY
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_copy: verbatim
+    index_signature: enforce

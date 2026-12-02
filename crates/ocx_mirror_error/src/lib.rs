@@ -124,6 +124,77 @@ pub enum MirrorError {
     /// nothing rather than guessing.
     DistSchemaUnsupported(u64),
 
+    // ── Signed, verbatim and re-signed mirroring ──
+    //
+    // Each carries the message an operator reads and nothing else; its stable
+    // machine name is [`MirrorError::slug`]. Load-time spec rejections stay
+    // `SpecInvalid`: these are run-time outcomes decided against upstream or
+    // served state.
+    /// A source filtered by `include`/`exclude` against a signed upstream index, with neither `index_sign` nor `unsigned_index: true`: the mirror would serve a rewrite the upstream signature cannot cover.
+    NamedBreak(String),
+    /// A source with a new rewrite key (`tags`, `platforms`, `resign`) and neither `index_sign` nor `unsigned_index: true`.
+    IndexSettingRequired(String),
+    /// The served tree holds a signed index and this run would publish it unsigned, or serve an unsigned verbatim copy over it.
+    IndexDowngrade(String),
+    /// `index_copy: verbatim` against an upstream the check did not verify and did not find unsigned.
+    VerbatimUnverifiable(String),
+    /// `resign:` against a source whose upstream index is not `Verified` under `enforce`: the publishers it would re-sign under are unauthenticated.
+    ResignUnverified(String),
+    /// After re-signing, the new signature does not verify against `resign.publisher`.
+    ResignPublisherMismatch(String),
+    /// The destination subject already holds so many signature-type referrers that the mirror's signature would fall outside ocx's 8-candidate verify window; clean the destination.
+    ResignDestinationCrowded(String),
+    /// An upstream image index over the manifest ceiling, or with more child manifests than re-signing verifies.
+    ResignUpstreamTooLarge(String),
+    /// Re-signing would send a registry credential to a host that is neither the source's `registry:` nor in its `trusted_hosts`.
+    ResignCredentialRefused(String),
+    /// Re-signing could not file a signature or attestation on the destination; `code` is the `ocx` child's own exit code, kept as [`Self::SignFailed`] keeps it. A package's failure, where `SignFailed` has no slug and ends the run.
+    ResignSignFailed { target: String, code: i32 },
+    /// An SBOM document is not valid CycloneDX or SPDX JSON.
+    SbomInvalid(String),
+    /// An SBOM document is over its size cap.
+    SbomTooLarge(String),
+    /// A fetched SBOM does not match its declared digest.
+    SbomDigestMismatch(String),
+    /// More than one SBOM candidate matches where exactly one is required.
+    SbomAmbiguous(String),
+    /// An `sbom.command` child failed, timed out or produced no usable file.
+    SbomCommandFailed(String),
+    /// An SPDX SBOM was asked to take OCX dependencies, which only a CycloneDX document can merge.
+    SbomSpdxHasOcxDependencies(String),
+    /// The upstream index signature is present and does not verify: bad bytes, wrong predicate or registry, malformed `expires`.
+    UpstreamIndexInvalid(String),
+    /// The upstream index's verified `expires` is lower than the recorded high-water mark.
+    UpstreamIndexRolledBack(String),
+    /// A fetched root does not match its catalog entry, or the catalog does not list it.
+    RootCatalogMismatch(String),
+    /// A mirror-signed source's served tree is not the one this mirror last published, so it is not signed again.
+    ServedIndexUnrecognized(String),
+    /// The upstream index signature could not be fetched for a reason other than 404.
+    UpstreamIndexUnreachable(String),
+    /// The upstream index is signed by an identity the source's signer list does not name.
+    IndexSignerNotListed(String),
+    /// An upstream package signature or attestation is not by a listed publisher.
+    PackageSignerNotListed(String),
+    /// `resign:` against an upstream root that declares no `publishers`, or a source with no signer list to verify under.
+    NoUpstreamPublishers(String),
+    /// The upstream index carries no signature under `index_signature: enforce`.
+    UpstreamIndexSignatureAbsent(String),
+    /// The upstream index signature has expired.
+    UpstreamIndexExpired(String),
+    /// The upstream signer list has no entry this build recognizes.
+    UpstreamIndexSignersUnrecognized(String),
+    /// A verbatim run did not copy every package, so the upstream index cannot be served unchanged. Aggregating class, like a failed package.
+    VerbatimIncomplete(String),
+    /// A `tags:` or `platforms:` subset selects no tag of a package (a near miss: the upstream offers the wanted os and architecture, differing only in `variant` or `os.features`), or no package of a source. Config class: the spec is the fix.
+    SubsetSelectsNothing(String),
+    /// `--repair-catalog` over a served tree that holds a signed index: regenerating the catalog would leave the signature covering bytes that no longer exist.
+    RepairSignedIndex(String),
+    /// `ocx index sign` over a mirror-signed source's staged index failed, timed out or could not be spawned. Aggregating class, like a failed package: the source fails and the served tree is as it was.
+    IndexSignFailed(String),
+    /// `--adopt-served-index` against a spec with nothing to adopt: no `index_sign`, or a verbatim source. A served tree that cannot be adopted as it is stays `ServedIndexUnrecognized`.
+    AdoptServedIndexRefused(String),
+
     /// An `OCX_AUTH_<slug>_{USER,TOKEN}` reference (`file://`, `env://`) could
     /// not be resolved; exit code is the reference error's own classification.
     AuthReference(ocx_env::ReferenceError),
@@ -165,10 +236,109 @@ impl MirrorError {
             // Signing variants
             Self::SignFailed { code, .. } => sign_exit_code(*code),
             Self::SignMaterialMissing { .. } => ExitCode::ConfigError,
+            Self::ResignSignFailed { code, .. } => sign_exit_code(*code),
             // `dist sync` variants
             Self::DistSchemaUnsupported(_) => ExitCode::DataError,
+            // Signed, verbatim and re-signed mirroring
+            Self::NamedBreak(_) => ExitCode::ConfigError,
+            Self::IndexSettingRequired(_) => ExitCode::ConfigError,
+            Self::IndexDowngrade(_) => ExitCode::ConfigError,
+            Self::VerbatimUnverifiable(_) => ExitCode::ConfigError,
+            Self::ResignUnverified(_) => ExitCode::ConfigError,
+            Self::ResignPublisherMismatch(_) => ExitCode::ConfigError,
+            Self::ResignDestinationCrowded(_) => ExitCode::ConfigError,
+            Self::ResignUpstreamTooLarge(_) => ExitCode::DataError,
+            Self::ResignCredentialRefused(_) => ExitCode::ConfigError,
+            Self::SbomInvalid(_) => ExitCode::DataError,
+            Self::SbomTooLarge(_) => ExitCode::DataError,
+            Self::SbomDigestMismatch(_) => ExitCode::DataError,
+            Self::SbomAmbiguous(_) => ExitCode::DataError,
+            Self::SbomCommandFailed(_) => ExitCode::DataError,
+            Self::SbomSpdxHasOcxDependencies(_) => ExitCode::DataError,
+            Self::UpstreamIndexInvalid(_) => ExitCode::DataError,
+            Self::UpstreamIndexRolledBack(_) => ExitCode::DataError,
+            Self::RootCatalogMismatch(_) => ExitCode::DataError,
+            Self::ServedIndexUnrecognized(_) => ExitCode::DataError,
+            Self::UpstreamIndexUnreachable(_) => ExitCode::Unavailable,
+            Self::IndexSignerNotListed(_) => ExitCode::PermissionDenied,
+            Self::PackageSignerNotListed(_) => ExitCode::PermissionDenied,
+            Self::NoUpstreamPublishers(_) => ExitCode::PermissionDenied,
+            Self::UpstreamIndexSignatureAbsent(_) => ExitCode::NotFound,
+            Self::UpstreamIndexExpired(_) => ExitCode::PolicyBlocked,
+            Self::UpstreamIndexSignersUnrecognized(_) => ExitCode::Unsupported,
+            Self::VerbatimIncomplete(_) => ExitCode::Failure,
+            Self::SubsetSelectsNothing(_) => ExitCode::ConfigError,
+            Self::RepairSignedIndex(_) => ExitCode::ConfigError,
+            Self::AdoptServedIndexRefused(_) => ExitCode::ConfigError,
+            // The message carries the child's own code; the class is the
+            // generic signing failure `sign_exit_code` falls through to.
+            Self::IndexSignFailed(_) => ExitCode::Failure,
             Self::AuthReference(error) => error.classify().unwrap_or(ExitCode::ConfigError),
             Self::RegistryAuth(error) => error.classify().unwrap_or(ExitCode::AuthError),
+        }
+    }
+
+    /// The stable machine name of a signed, verbatim or re-signed mirroring
+    /// outcome, as the `--format json` report carries it beside the exit code.
+    /// `None` for every other variant: those have no slug and the report omits
+    /// one.
+    pub fn slug(&self) -> Option<&'static str> {
+        match self {
+            Self::NamedBreak(_) => Some("named_break"),
+            Self::IndexSettingRequired(_) => Some("index_setting_required"),
+            Self::IndexDowngrade(_) => Some("index_downgrade"),
+            Self::VerbatimUnverifiable(_) => Some("verbatim_unverifiable"),
+            Self::ResignUnverified(_) => Some("resign_unverified"),
+            Self::ResignPublisherMismatch(_) => Some("resign_publisher_mismatch"),
+            Self::ResignDestinationCrowded(_) => Some("resign_destination_crowded"),
+            Self::ResignUpstreamTooLarge(_) => Some("resign_upstream_too_large"),
+            Self::ResignCredentialRefused(_) => Some("resign_credential_refused"),
+            Self::ResignSignFailed { .. } => Some("resign_sign_failed"),
+            Self::SbomInvalid(_) => Some("sbom_invalid"),
+            Self::SbomTooLarge(_) => Some("sbom_too_large"),
+            Self::SbomDigestMismatch(_) => Some("sbom_digest_mismatch"),
+            Self::SbomAmbiguous(_) => Some("sbom_ambiguous"),
+            Self::SbomCommandFailed(_) => Some("sbom_command_failed"),
+            Self::SbomSpdxHasOcxDependencies(_) => Some("sbom_spdx_ocx_dependencies"),
+            Self::UpstreamIndexInvalid(_) => Some("upstream_index_invalid"),
+            Self::UpstreamIndexRolledBack(_) => Some("upstream_index_rolled_back"),
+            Self::RootCatalogMismatch(_) => Some("root_catalog_mismatch"),
+            Self::ServedIndexUnrecognized(_) => Some("served_index_unrecognized"),
+            Self::UpstreamIndexUnreachable(_) => Some("upstream_index_unreachable"),
+            Self::IndexSignerNotListed(_) => Some("index_signer_not_listed"),
+            Self::PackageSignerNotListed(_) => Some("package_signer_not_listed"),
+            Self::NoUpstreamPublishers(_) => Some("no_upstream_publishers"),
+            Self::UpstreamIndexSignatureAbsent(_) => Some("upstream_index_signature_absent"),
+            Self::UpstreamIndexExpired(_) => Some("upstream_index_expired"),
+            Self::UpstreamIndexSignersUnrecognized(_) => Some("upstream_index_signers_unrecognized"),
+            Self::VerbatimIncomplete(_) => Some("verbatim_incomplete"),
+            Self::SubsetSelectsNothing(_) => Some("subset_selects_nothing"),
+            Self::RepairSignedIndex(_) => Some("repair_signed_index"),
+            Self::AdoptServedIndexRefused(_) => Some("adopt_served_index_refused"),
+            Self::IndexSignFailed(_) => Some("index_sign_failed"),
+            Self::SpecInvalid(_)
+            | Self::SpecNotFound(_)
+            | Self::ExecutionFailed(_)
+            | Self::SourceError(_)
+            | Self::TargetError(_)
+            | Self::SpecUsageError(_)
+            | Self::RendererDrift(_)
+            | Self::JunitParseError(_)
+            | Self::RunSummaryError(_)
+            | Self::PlanError(_)
+            | Self::TemplateError(_)
+            | Self::WebhookUnavailable(_)
+            | Self::WebhookPermissionDenied(_)
+            | Self::CascadeUnrepaired(_)
+            | Self::PylockError(_)
+            | Self::PypiError(_)
+            | Self::IndexWriteError(_)
+            | Self::IndexFormatUnsupported(_)
+            | Self::SignFailed { .. }
+            | Self::SignMaterialMissing { .. }
+            | Self::DistSchemaUnsupported(_)
+            | Self::AuthReference(_)
+            | Self::RegistryAuth(_) => None,
         }
     }
 }
@@ -288,6 +458,41 @@ impl std::fmt::Display for MirrorError {
             Self::DistSchemaUnsupported(schema) => {
                 write!(f, "unsupported dist.json schema: {schema}")
             }
+            // Signed, verbatim and re-signed mirroring
+            Self::NamedBreak(msg) => write!(f, "registry sync: {msg}"),
+            Self::IndexSettingRequired(msg) => write!(f, "registry sync: {msg}"),
+            Self::IndexDowngrade(msg) => write!(f, "registry sync: {msg}"),
+            Self::VerbatimUnverifiable(msg) => write!(f, "registry sync: {msg}"),
+            Self::ResignUnverified(msg) => write!(f, "registry sync: {msg}"),
+            Self::ResignPublisherMismatch(msg) => write!(f, "re-signing: {msg}"),
+            Self::ResignDestinationCrowded(msg) => write!(f, "re-signing: {msg}"),
+            Self::ResignUpstreamTooLarge(msg) => write!(f, "re-signing: {msg}"),
+            Self::ResignCredentialRefused(msg) => write!(f, "re-signing: {msg}"),
+            Self::ResignSignFailed { target, code } => {
+                write!(f, "re-signing: signing {target} failed with exit code {code}")
+            }
+            Self::SbomInvalid(msg) => write!(f, "SBOM: {msg}"),
+            Self::SbomTooLarge(msg) => write!(f, "SBOM: {msg}"),
+            Self::SbomDigestMismatch(msg) => write!(f, "SBOM: {msg}"),
+            Self::SbomAmbiguous(msg) => write!(f, "SBOM: {msg}"),
+            Self::SbomCommandFailed(msg) => write!(f, "SBOM: {msg}"),
+            Self::SbomSpdxHasOcxDependencies(msg) => write!(f, "SBOM: {msg}"),
+            Self::UpstreamIndexInvalid(msg) => write!(f, "upstream index: {msg}"),
+            Self::UpstreamIndexRolledBack(msg) => write!(f, "upstream index: {msg}"),
+            Self::RootCatalogMismatch(msg) => write!(f, "upstream index: {msg}"),
+            Self::ServedIndexUnrecognized(msg) => write!(f, "registry sync: {msg}"),
+            Self::UpstreamIndexUnreachable(msg) => write!(f, "upstream index: {msg}"),
+            Self::IndexSignerNotListed(msg) => write!(f, "upstream index: {msg}"),
+            Self::PackageSignerNotListed(msg) => write!(f, "re-signing: {msg}"),
+            Self::NoUpstreamPublishers(msg) => write!(f, "re-signing: {msg}"),
+            Self::UpstreamIndexSignatureAbsent(msg) => write!(f, "upstream index: {msg}"),
+            Self::UpstreamIndexExpired(msg) => write!(f, "upstream index: {msg}"),
+            Self::UpstreamIndexSignersUnrecognized(msg) => write!(f, "upstream index: {msg}"),
+            Self::VerbatimIncomplete(msg) => write!(f, "registry sync: {msg}"),
+            Self::SubsetSelectsNothing(msg) => write!(f, "registry sync: {msg}"),
+            Self::RepairSignedIndex(msg) => write!(f, "registry sync: {msg}"),
+            Self::AdoptServedIndexRefused(msg) => write!(f, "registry sync: {msg}"),
+            Self::IndexSignFailed(msg) => write!(f, "index signing: {msg}"),
             Self::AuthReference(error) => write!(f, "{error}"),
             Self::RegistryAuth(error) => write!(f, "{error}"),
         }
@@ -357,6 +562,276 @@ impl From<ocx_mirror_report::discord::WebhookError> for MirrorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_mirroring_variants_map_to_their_exit_classes() {
+        // One row per signed-mirroring variant,
+        // so a variant moved to another class turns this red.
+        let table: Vec<(MirrorError, ExitCode, &str)> = vec![
+            (
+                MirrorError::NamedBreak("x".into()),
+                ExitCode::ConfigError,
+                "named_break",
+            ),
+            (
+                MirrorError::IndexSettingRequired("x".into()),
+                ExitCode::ConfigError,
+                "index_setting_required",
+            ),
+            (
+                MirrorError::IndexDowngrade("x".into()),
+                ExitCode::ConfigError,
+                "index_downgrade",
+            ),
+            (
+                MirrorError::VerbatimUnverifiable("x".into()),
+                ExitCode::ConfigError,
+                "verbatim_unverifiable",
+            ),
+            (
+                MirrorError::ResignUnverified("x".into()),
+                ExitCode::ConfigError,
+                "resign_unverified",
+            ),
+            (
+                MirrorError::ResignPublisherMismatch("x".into()),
+                ExitCode::ConfigError,
+                "resign_publisher_mismatch",
+            ),
+            (
+                MirrorError::ResignDestinationCrowded("x".into()),
+                ExitCode::ConfigError,
+                "resign_destination_crowded",
+            ),
+            (
+                MirrorError::ResignUpstreamTooLarge("x".into()),
+                ExitCode::DataError,
+                "resign_upstream_too_large",
+            ),
+            (
+                MirrorError::ResignCredentialRefused("x".into()),
+                ExitCode::ConfigError,
+                "resign_credential_refused",
+            ),
+            (
+                MirrorError::ResignSignFailed {
+                    target: "x".into(),
+                    code: 75,
+                },
+                ExitCode::TempFail,
+                "resign_sign_failed",
+            ),
+            (
+                MirrorError::SbomInvalid("x".into()),
+                ExitCode::DataError,
+                "sbom_invalid",
+            ),
+            (
+                MirrorError::SbomTooLarge("x".into()),
+                ExitCode::DataError,
+                "sbom_too_large",
+            ),
+            (
+                MirrorError::SbomDigestMismatch("x".into()),
+                ExitCode::DataError,
+                "sbom_digest_mismatch",
+            ),
+            (
+                MirrorError::SbomAmbiguous("x".into()),
+                ExitCode::DataError,
+                "sbom_ambiguous",
+            ),
+            (
+                MirrorError::SbomCommandFailed("x".into()),
+                ExitCode::DataError,
+                "sbom_command_failed",
+            ),
+            (
+                MirrorError::SbomSpdxHasOcxDependencies("x".into()),
+                ExitCode::DataError,
+                "sbom_spdx_ocx_dependencies",
+            ),
+            (
+                MirrorError::UpstreamIndexInvalid("x".into()),
+                ExitCode::DataError,
+                "upstream_index_invalid",
+            ),
+            (
+                MirrorError::UpstreamIndexRolledBack("x".into()),
+                ExitCode::DataError,
+                "upstream_index_rolled_back",
+            ),
+            (
+                MirrorError::RootCatalogMismatch("x".into()),
+                ExitCode::DataError,
+                "root_catalog_mismatch",
+            ),
+            (
+                MirrorError::ServedIndexUnrecognized("x".into()),
+                ExitCode::DataError,
+                "served_index_unrecognized",
+            ),
+            (
+                MirrorError::UpstreamIndexUnreachable("x".into()),
+                ExitCode::Unavailable,
+                "upstream_index_unreachable",
+            ),
+            (
+                MirrorError::IndexSignerNotListed("x".into()),
+                ExitCode::PermissionDenied,
+                "index_signer_not_listed",
+            ),
+            (
+                MirrorError::PackageSignerNotListed("x".into()),
+                ExitCode::PermissionDenied,
+                "package_signer_not_listed",
+            ),
+            (
+                MirrorError::NoUpstreamPublishers("x".into()),
+                ExitCode::PermissionDenied,
+                "no_upstream_publishers",
+            ),
+            (
+                MirrorError::UpstreamIndexSignatureAbsent("x".into()),
+                ExitCode::NotFound,
+                "upstream_index_signature_absent",
+            ),
+            (
+                MirrorError::UpstreamIndexExpired("x".into()),
+                ExitCode::PolicyBlocked,
+                "upstream_index_expired",
+            ),
+            (
+                MirrorError::UpstreamIndexSignersUnrecognized("x".into()),
+                ExitCode::Unsupported,
+                "upstream_index_signers_unrecognized",
+            ),
+            (
+                MirrorError::VerbatimIncomplete("x".into()),
+                ExitCode::Failure,
+                "verbatim_incomplete",
+            ),
+            (
+                MirrorError::SubsetSelectsNothing("x".into()),
+                ExitCode::ConfigError,
+                "subset_selects_nothing",
+            ),
+            (
+                MirrorError::RepairSignedIndex("x".into()),
+                ExitCode::ConfigError,
+                "repair_signed_index",
+            ),
+            (
+                MirrorError::IndexSignFailed("x".into()),
+                ExitCode::Failure,
+                "index_sign_failed",
+            ),
+            (
+                MirrorError::AdoptServedIndexRefused("x".into()),
+                ExitCode::ConfigError,
+                "adopt_served_index_refused",
+            ),
+        ];
+        for (error, code, slug) in table {
+            assert_eq!(error.kind_exit_code(), code, "{slug}");
+            assert_eq!(error.slug(), Some(slug));
+        }
+    }
+
+    #[test]
+    fn signed_mirroring_exit_codes_are_the_numbers_the_plan_names() {
+        // The numeric classes of the taxonomy table, independent of the enum names.
+        assert_eq!(MirrorError::NamedBreak(String::new()).kind_exit_code() as u8, 78);
+        assert_eq!(
+            MirrorError::UpstreamIndexInvalid(String::new()).kind_exit_code() as u8,
+            65
+        );
+        assert_eq!(
+            MirrorError::UpstreamIndexUnreachable(String::new()).kind_exit_code() as u8,
+            69
+        );
+        assert_eq!(
+            MirrorError::IndexSignerNotListed(String::new()).kind_exit_code() as u8,
+            77
+        );
+        assert_eq!(
+            MirrorError::UpstreamIndexSignatureAbsent(String::new()).kind_exit_code() as u8,
+            79
+        );
+        assert_eq!(
+            MirrorError::UpstreamIndexExpired(String::new()).kind_exit_code() as u8,
+            81
+        );
+        assert_eq!(
+            MirrorError::UpstreamIndexSignersUnrecognized(String::new()).kind_exit_code() as u8,
+            82
+        );
+        assert_eq!(MirrorError::VerbatimIncomplete(String::new()).kind_exit_code() as u8, 1);
+        assert_eq!(
+            MirrorError::SubsetSelectsNothing(String::new()).kind_exit_code() as u8,
+            78
+        );
+        assert_eq!(MirrorError::RepairSignedIndex(String::new()).kind_exit_code() as u8, 78);
+        assert_eq!(
+            MirrorError::AdoptServedIndexRefused(String::new()).kind_exit_code() as u8,
+            78
+        );
+    }
+
+    #[test]
+    fn the_new_slugs_are_unique_and_older_variants_have_none() {
+        let slugs = [
+            MirrorError::NamedBreak(String::new()).slug(),
+            MirrorError::IndexSettingRequired(String::new()).slug(),
+            MirrorError::IndexDowngrade(String::new()).slug(),
+            MirrorError::VerbatimUnverifiable(String::new()).slug(),
+            MirrorError::ResignUnverified(String::new()).slug(),
+            MirrorError::ResignPublisherMismatch(String::new()).slug(),
+            MirrorError::ResignDestinationCrowded(String::new()).slug(),
+            MirrorError::ResignUpstreamTooLarge(String::new()).slug(),
+            MirrorError::ResignCredentialRefused(String::new()).slug(),
+            MirrorError::ResignSignFailed {
+                target: String::new(),
+                code: 1,
+            }
+            .slug(),
+            MirrorError::SbomInvalid(String::new()).slug(),
+            MirrorError::SbomTooLarge(String::new()).slug(),
+            MirrorError::SbomDigestMismatch(String::new()).slug(),
+            MirrorError::SbomAmbiguous(String::new()).slug(),
+            MirrorError::SbomCommandFailed(String::new()).slug(),
+            MirrorError::SbomSpdxHasOcxDependencies(String::new()).slug(),
+            MirrorError::UpstreamIndexInvalid(String::new()).slug(),
+            MirrorError::UpstreamIndexRolledBack(String::new()).slug(),
+            MirrorError::RootCatalogMismatch(String::new()).slug(),
+            MirrorError::ServedIndexUnrecognized(String::new()).slug(),
+            MirrorError::UpstreamIndexUnreachable(String::new()).slug(),
+            MirrorError::IndexSignerNotListed(String::new()).slug(),
+            MirrorError::PackageSignerNotListed(String::new()).slug(),
+            MirrorError::NoUpstreamPublishers(String::new()).slug(),
+            MirrorError::UpstreamIndexSignatureAbsent(String::new()).slug(),
+            MirrorError::UpstreamIndexExpired(String::new()).slug(),
+            MirrorError::UpstreamIndexSignersUnrecognized(String::new()).slug(),
+            MirrorError::VerbatimIncomplete(String::new()).slug(),
+            MirrorError::RepairSignedIndex(String::new()).slug(),
+            MirrorError::SubsetSelectsNothing(String::new()).slug(),
+            MirrorError::IndexSignFailed(String::new()).slug(),
+            MirrorError::AdoptServedIndexRefused(String::new()).slug(),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for slug in slugs {
+            let slug = slug.expect("every signed-mirroring variant has a slug");
+            assert!(seen.insert(slug), "duplicate slug {slug}");
+        }
+        assert_eq!(MirrorError::SourceError(String::new()).slug(), None);
+        assert_eq!(MirrorError::SpecInvalid(vec![]).slug(), None);
+    }
+
+    #[test]
+    fn a_signed_mirroring_message_names_its_area() {
+        let error = MirrorError::NamedBreak("source 'a' serves a signed index".into());
+        assert_eq!(error.to_string(), "registry sync: source 'a' serves a signed index");
+    }
 
     #[test]
     fn spec_invalid_maps_to_data_error() {

@@ -291,3 +291,27 @@ fn the_drift_guard_watches_a_shared_base_once() {
         );
     }
 }
+
+#[test]
+fn a_spec_path_with_a_character_the_generated_shell_cannot_carry_is_refused_before_any_write() {
+    // The path lands unquoted in `run:` lines and as a workflow file-name
+    // suffix, so a space splits it in CI.
+    for relative in ["my dir/mirror.yml", "a$b/mirror.yml", "a'b/mirror.yml"] {
+        let dir = tempdir().unwrap();
+        let spec = install_spec_at("mirror-minimal.yml", dir.path(), relative);
+        match generate(dir.path(), &[spec], false) {
+            Err(MirrorError::SpecUsageError(msg)) => {
+                assert!(msg.contains(relative), "message must name the path {relative}: {msg}");
+                assert!(
+                    msg.contains("A-Za-z0-9"),
+                    "message must name the allowed characters: {msg}"
+                );
+            }
+            other => panic!("{relative}: expected SpecUsageError, got {other:?}"),
+        }
+        assert!(
+            !dir.path().join(".github").exists(),
+            "{relative}: nothing may be written before the refusal"
+        );
+    }
+}

@@ -33,5 +33,7 @@ mod ordering;
 mod push_driver;
 #[path = "tests/retry.rs"]
 mod retry;
+#[path = "tests/sbom.rs"]
+mod sbom;
 #[path = "tests/verdict_alias.rs"]
 mod verdict_alias;

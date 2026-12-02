@@ -1459,6 +1459,37 @@ Open-questions list is decided above.
 
 ---
 
+## Amendment 2026-12
+
+**Source.** `ocx-sh/ocx` `.agents/discussions/signing-dogfood-mirror.md` § Decisions, and `ocx-sh/ocx` `.claude/artifacts/plan_signing_dogfood_mirror.md` (on branch `hex/signing-dogfood-mirror`), § Wave 0 record where a W-n is named (D-7 to D-11, D-14, C-001 to C-012, C-109, C-302).
+
+Two positions of the original decision are reversed. The rest of the ADR stands.
+
+### Reversed: "never verifies at copy time"
+
+The ratified discussion ruled that the mirror adds no signature to copied content and never verifies at copy time. That holds for the default, copy-over mode. It does not hold under `resign:` in `registry.yml`.
+
+- **Verify before signing.** Under `resign:`, the mirror verifies each upstream platform manifest signature and each SBOM attestation against the upstream root's `publishers`. A package that does not verify fails with exit 77. The `publishers` come from upstream roots, which are authenticated only through a verified upstream index, so `resign` requires `index_signature: enforce` on every source.
+- **Re-signing appends.** The mirror signs each destination platform manifest and re-attests each verified SBOM with the `resign.sign` signer. Upstream signatures and attestations are still copied verbatim. The mirror's signature sits beside the upstream's, never in place of it.
+- **The mirror's entry is explicit.** `resign.publisher` is the entry appended to each root's `publishers`, because a keyless identity is a property of the CI run that cannot be derived offline. After signing, the mirror verifies one new signature against that entry alone. A mismatch fails the package with exit 78.
+- **Appending widens the accepted set.** Either signer alone then verifies. An operator who wants only the mirror's signer pins it with `[[trust.policy]]`.
+
+### Reversed: SBOMs are not produced
+
+The original decision carried SBOM sidecar tags as ordinary tags and produced no SBOM. A `mirror.yml` with `sbom:` now attests one SBOM per published (version, platform), signed by the spec's `sign:` signer, which is why the block requires `sign:`.
+
+- **Sources, in order.** The upstream's own SBOM (url-index `sbom`, or `sbom.assets` over the release assets), the output of `sbom.command`, then a minimal generated CycloneDX document. A failing command never falls through to the generated one.
+- **The command holds no secret.** It runs in its own job without signing permission, with a cleared environment and no registry token. The push job validates and attests its output.
+- **OCX dependencies are components.** Every CycloneDX SBOM the mirror attests lists the package's OCX dependencies by digest. A dependency's own SBOM is never embedded.
+- **Backfill.** `pipeline sign` attests the missing SBOMs of already-published tags. A generated workflow exposes it as a dispatch mode, in an environment an operator can protect with a reviewer.
+- **Opt-in.** A spec without `sbom:` renders the same workflows and pushes the same artifacts as before.
+
+**Accepted risk: an SPDX document is checked only for its version.** An SPDX document is accepted on its `spdxVersion` alone, with no deeper schema check (`validate_document` in `crates/ocx_mirror_pipeline/src/sbom/upstream.rs`). It is then attested under the mirror's signing identity with no check beyond that. The mirror vouches for having copied the document, not for its content. A consumer who needs assurance about the content must verify the document itself. The accepted risk is the class CWE-345 (insufficient verification of data authenticity), held by design.
+
+### Exit codes
+
+New outcomes use the existing classes. Load-time spec rejections use `SpecInvalid`, 65. Run-time refusals the operator fixes use 78, bad SBOM or index data 65, an unreachable upstream signature 69, an unlisted signer 77, an absent signature under `enforce` 79, an expired index 81 and an unrecognized signer list 82. Each failing package records its own code and slug in the JSON report. The process exits 1 under `on_error: continue`.
+
 ## Links
 
 - [`adr_registry_mirror_sync.md`](./adr_registry_mirror_sync.md) — v1 referrer
@@ -1491,3 +1522,4 @@ Open-questions list is decided above.
 | 2026-09-02 | architect | Initial draft — D1…D6, 23 lead contracts (C-050…C-072), 4 satellite contracts, three code findings (F1 deny-list gap, F2 plugin-dispatch credential scrub, F3 sweep cannot cover platform manifests) |
 | 2026-09-02 | owner ruling | D1 Option 3 → Option 4 (mode tag, `Ref` grammar, publish-side endpoints, `format` dropped); OCX-C-5 added; WP 2 → wave 3; ocx floor bump |
 | 2026-09-02 | hex-plan review | C-063 split into probe-405 (fallback) vs PUT-405 (`SubjectRejected`, no fallback write). D5a "does not contradict a written ocx decision" rescored 4→2 for Options 1 and 2: `native_transport` returns `Box<dyn OciTransport>`, which `oci/client.rs:223`'s doc says the public API never exposes — Option 1 still wins (98 vs 86 vs 68), the argument is now honest. Deferred: D3's harness criterion is circular with D6's zot (rescored Opt 1 ≈ 101 < 109, decision holds); D1 never considers a bare `--sign` push flag with no spec block. |
+| 2026-12-01 | docs | Amendment 2026-12: copy-time verification under `resign`, re-signing appends, SBOMs carried and generated. Reverses "never verifies at copy time" and "no SBOM" |

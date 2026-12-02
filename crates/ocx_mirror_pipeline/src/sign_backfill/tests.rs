@@ -776,3 +776,81 @@ fn a_skipped_run_that_was_not_interrupted_stays_success() {
 
     assert_eq!(report.summary().status, SummaryStatus::Success);
 }
+
+// ── sign_subjects ─────────────────────────────────────────────────────
+
+/// `sign_subjects` hands the engine its two passes, indexes before platforms,
+/// each in input order.
+///
+/// The delegation itself has no end-to-end unit test: `Backfill` needs an
+/// `OciTransport` and ocx_oci's double is behind its `__testing` feature, the
+/// same wall `registry_copy/tests.rs` names. `test_signing_backfill.py` covers
+/// the engine against a live registry.
+#[test]
+fn split_passes_puts_index_subjects_first_and_keeps_order() {
+    let target = |tag: &str, platform: Option<&str>, seed: u8| SignTarget {
+        tag: tag.to_string(),
+        platform: platform.map(self::platform),
+        subject: digest(seed),
+    };
+    let subjects = vec![
+        target("b", Some("linux/amd64"), 1),
+        target("a", None, 2),
+        target("c", Some("linux/arm64"), 3),
+        target("d", None, 4),
+    ];
+    let (indexes, platforms) = split_passes(&subjects);
+    assert_eq!(indexes.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+    assert_eq!(platforms.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+}
+
+/// The reference `sign_subjects` hands the signer is the digest the caller
+/// verified, whatever tag the subject carries or lacks.
+#[test]
+fn sign_subjects_addresses_every_subject_by_digest_never_by_tag() {
+    let target = Target {
+        registry: "registry.test".to_string(),
+        repository: "mirror/pkg".to_string(),
+    };
+    let subjects = [
+        SignTarget {
+            tag: "3.7.0".to_string(),
+            platform: Some(platform("linux/amd64")),
+            subject: digest(1),
+        },
+        SignTarget {
+            tag: String::new(),
+            platform: None,
+            subject: digest(2),
+        },
+    ];
+    for subject in &subjects {
+        let signed = subject.by_digest();
+        assert!(signed.is_digest_only());
+        assert_eq!(
+            subject_reference(&target, &signed).whole(),
+            format!("registry.test/mirror/pkg@{}", subject.subject),
+            "{subject:?}"
+        );
+    }
+    // The backfill's own tag-addressed subjects keep their reference.
+    assert_eq!(
+        subject_reference(&target, &subjects[0]).whole(),
+        "registry.test/mirror/pkg:3.7.0"
+    );
+}
+
+/// A digest-only platform subject is signed whole: the digest already names
+/// the one manifest, so no `--platform` narrowing reaches the signer.
+#[test]
+fn a_digest_addressed_platform_subject_carries_no_platform_to_the_signer() {
+    let subject = SignTarget {
+        tag: "3.7.0".to_string(),
+        platform: Some(platform("linux/amd64")),
+        subject: digest(1),
+    };
+    let signed = subject.by_digest();
+    assert_eq!(signed.platform, subject.platform, "the report keeps the platform");
+    assert_eq!(signer_platform(&signed), None);
+    assert_eq!(signer_platform(&subject), Some("linux/amd64".to_string()));
+}

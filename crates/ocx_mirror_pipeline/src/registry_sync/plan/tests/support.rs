@@ -32,6 +32,10 @@ pub fn spec(destination: &str) -> RegistrySpec {
         on_error: OnError::default(),
         sources: Vec::new(),
         concurrency: RegistryConcurrency::default(),
+        resign: None,
+        index_sign: None,
+        index_expires_in_days: None,
+        unsigned_index: None,
     }
 }
 
@@ -55,6 +59,11 @@ pub fn source(include: &[&str], exclude: &[&str]) -> RegistrySource {
         include: include.iter().map(|pattern| (*pattern).to_string()).collect(),
         exclude: exclude.iter().map(|pattern| (*pattern).to_string()).collect(),
         trusted_hosts: Vec::new(),
+        tags: None,
+        platforms: None,
+        index_signature: None,
+        index_publishers: None,
+        index_copy: Default::default(),
     }
 }
 

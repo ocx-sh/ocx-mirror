@@ -1,0 +1,38 @@
+# Mirror spec: `sbom.assets` only — upstream SBOMs from the release assets; no sbom job.
+name: shfmt
+target:
+  registry: ocx.sh
+  repository: shfmt
+
+source:
+  type: github_release
+  owner: mvdan
+  repo: sh
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+
+assets:
+  linux/amd64:
+    - "shfmt_v.*_linux_amd64$"
+
+asset_type:
+  type: binary
+  name: shfmt
+
+skip_prereleases: true
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: shfmt --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+
+sign:
+  key: env://MIRROR_SIGNING_KEY
+
+sbom:
+  assets:
+    default: ["shfmt-.*\\.cdx\\.json"]

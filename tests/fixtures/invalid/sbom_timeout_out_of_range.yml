@@ -1,0 +1,17 @@
+# expect: sbom.timeout_seconds
+name: test
+target:
+  registry: localhost:5000
+  repository: test
+source:
+  type: github_release
+  owner: test
+  repo: test
+  tag_pattern: "^v(?P<version>\\d+)$"
+assets:
+  linux/amd64:
+    - "test\\.tar\\.gz"
+sign:
+  keyless: {}
+sbom:
+  timeout_seconds: 0

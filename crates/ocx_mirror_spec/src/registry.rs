@@ -16,13 +16,16 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use ocx_oci::PackageRef;
+use ocx_oci::Platform;
 use ocx_oci::ssrf::host_is_trusted;
 use serde::Deserialize;
 use url::{Host, Url};
 
 use super::Target;
+use crate::SignConfig;
 use crate::destination::DestinationTemplate;
 use crate::glob::Glob;
+use crate::validate::validate_sign_config;
 
 /// Default in-flight blob count for one package's copy (C-003).
 const DEFAULT_MAX_BLOBS: usize = 4;
@@ -35,6 +38,10 @@ const DEFAULT_MAX_BLOBS: usize = 4;
 const DEFAULT_MAX_PACKAGES: usize = 4;
 /// Default reactive-retry budget per blob or manifest transfer (C-003).
 const DEFAULT_MAX_RETRIES: u32 = 3;
+/// Default lifetime, in days, of an index the mirror signs.
+const DEFAULT_INDEX_EXPIRES_IN_DAYS: u32 = 30;
+/// Longest lifetime `index_expires_in_days` accepts.
+const MAX_INDEX_EXPIRES_IN_DAYS: u32 = 366;
 
 /// The `registry.yml` root document (C-001).
 ///
@@ -143,9 +150,79 @@ pub struct RegistrySpec {
 
     #[serde(default)]
     pub concurrency: RegistryConcurrency,
+
+    /// Opt-in re-signing of every copied package. Absent = copy-over.
+    #[serde(default)]
+    pub resign: Option<ResignConfig>,
+
+    /// The mirror signs every index it derives, for every source of the spec.
+    /// Same shape and rules as `mirror.yml`'s `sign:`.
+    #[serde(default)]
+    pub index_sign: Option<SignConfig>,
+
+    /// Lifetime passed to `ocx index sign --expires-in-days`, `1..=366`.
+    /// Read it through [`Self::index_expires_in_days`]; the field stays an
+    /// `Option` so a value given without `index_sign` is detectable.
+    #[serde(default)]
+    pub index_expires_in_days: Option<u32>,
+
+    /// Publish a rewritten index unsigned even when the upstream's was signed.
+    /// An `Option` so a spelled-out `false` stays a present key: presence, not
+    /// value, makes a spec carry a new key (C-104).
+    #[serde(default, deserialize_with = "present_bool")]
+    pub unsigned_index: Option<bool>,
+}
+
+/// A present key is a bool: `null` is refused instead of read as absent.
+fn present_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+/// `resign:` — re-sign with the mirror's own identity.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResignConfig {
+    /// The mirror's signing identity, the `mirror.yml` `sign:` shape.
+    pub sign: SignConfig,
+
+    /// The `publishers` entry appended to each root, in the index's own
+    /// vocabulary. Keyless identity is a property of the CI run and cannot be
+    /// derived offline, so the operator states it. Classified at load time by
+    /// `ocx_trust::parse_publishers`.
+    pub publisher: serde_json::Value,
+}
+
+/// Upstream index check mode, the client's `index_signature` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexSignature {
+    Off,
+    Warn,
+    Enforce,
+}
+
+/// How a source's index is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexCopy {
+    /// The key is absent: rebuilt from what was copied, as `Derived`. Kept apart
+    /// from `Derived` because a spelled-out `derived` is a present key, and
+    /// presence is what makes a source carry a new key (C-104).
+    #[default]
+    #[serde(skip_deserializing)]
+    Unset,
+    /// Rebuilt from what was copied (today's behaviour).
+    Derived,
+    /// The upstream's index, byte for byte.
+    Verbatim,
 }
 
 impl RegistrySpec {
+    /// The signed-index lifetime in days: the configured value, else 30.
+    pub fn index_expires_in_days(&self) -> u32 {
+        self.index_expires_in_days.unwrap_or(DEFAULT_INDEX_EXPIRES_IN_DAYS)
+    }
+
     /// Every validation rule of C-006, one message per violated rule.
     ///
     /// Returns an empty vector for a valid spec; the caller maps a non-empty
@@ -179,6 +256,7 @@ impl RegistrySpec {
         self.validate_target(&mut errors);
         self.validate_destination(&mut errors);
         self.validate_sources(&mut errors);
+        self.validate_signing(&mut errors);
 
         if self.output.as_os_str().is_empty() {
             errors.push("output: a directory to write the index tree into is required".to_string());
@@ -249,6 +327,185 @@ impl RegistrySpec {
                 "destination: '{}' must contain {{registry}} or {{upstream_repository}} when the spec lists \
                  more than one source, or two sources publishing the same package name land on one repository",
                 self.destination
+            ));
+        }
+    }
+
+    /// The rules over `resign`, `index_sign`, `index_expires_in_days`,
+    /// `unsigned_index` and the per-source signing keys. Raised as
+    /// [`MirrorError::SpecInvalid`](ocx_mirror_error::MirrorError::SpecInvalid)
+    /// (65) with every other `registry.yml` rule, not a second exit code.
+    fn validate_signing(&self, errors: &mut Vec<String>) {
+        for (field, sign) in [
+            ("resign.sign", self.resign.as_ref().map(|r| &r.sign)),
+            ("index_sign", self.index_sign.as_ref()),
+        ] {
+            if let Some(Err(error)) = sign.map(validate_sign_config) {
+                errors.push(format!("{field}: {error}"));
+            }
+        }
+
+        if let Some(days) = self.index_expires_in_days {
+            if !(1..=MAX_INDEX_EXPIRES_IN_DAYS).contains(&days) {
+                errors.push(format!(
+                    "index_expires_in_days: {days} is out of range, expected 1..={MAX_INDEX_EXPIRES_IN_DAYS}"
+                ));
+            }
+            if self.index_sign.is_none() {
+                errors.push("index_expires_in_days: needs `index_sign:`, which is what signs the index".to_string());
+            }
+        }
+
+        if self.index_sign.is_some() && self.unsigned_index == Some(true) {
+            errors.push("index_sign: contradicts `unsigned_index: true`; set one".to_string());
+        }
+
+        if let Some(resign) = &self.resign {
+            let set = ocx_trust::parse_publishers(&serde_json::Value::Array(vec![resign.publisher.clone()]));
+            match set.entries.first() {
+                Some(ocx_trust::PublisherEntry::Usable(_)) => {}
+                Some(ocx_trust::PublisherEntry::Unrecognised { reason, .. })
+                | Some(ocx_trust::PublisherEntry::Invalid { reason, .. }) => {
+                    errors.push(format!("resign.publisher: not a usable publishers entry: {reason}"));
+                }
+                None => errors.push("resign.publisher: not a usable publishers entry".to_string()),
+            }
+            for (index, source) in self.sources.iter().enumerate() {
+                if source.index_signature != Some(IndexSignature::Enforce) {
+                    errors.push(format!(
+                        "sources[{index}].index_signature: `resign:` needs `enforce` on every source, because \
+                         the publishers it re-signs under come from upstream roots that only a verified \
+                         upstream index authenticates"
+                    ));
+                }
+            }
+        }
+
+        for (index, source) in self.sources.iter().enumerate() {
+            self.validate_source_subsets(index, source, errors);
+            Self::validate_index_publishers(index, source, errors);
+            Self::validate_signer_list_present(index, source, errors);
+            if source.index_copy == IndexCopy::Verbatim {
+                self.validate_verbatim(index, source, errors);
+            }
+        }
+    }
+
+    fn validate_source_subsets(&self, index: usize, source: &RegistrySource, errors: &mut Vec<String>) {
+        for (field, values) in [("tags", &source.tags), ("platforms", &source.platforms)] {
+            if values.as_ref().is_some_and(Vec::is_empty) {
+                errors.push(format!(
+                    "sources[{index}].{field}: an empty list selects nothing; omit the key to select everything"
+                ));
+            }
+        }
+        for (position, pattern) in source.tags.iter().flatten().enumerate() {
+            if let Err(error) = Glob::compile(pattern) {
+                errors.push(format!("sources[{index}].tags[{position}]: {error}"));
+            }
+        }
+        for (position, platform) in source.platforms.iter().flatten().enumerate() {
+            if platform.parse::<Platform>().is_err() {
+                errors.push(format!(
+                    "sources[{index}].platforms[{position}]: '{platform}' is not a platform (for example linux/amd64)"
+                ));
+            }
+        }
+    }
+
+    /// `index_publishers` is a list of `publishers` entries, each one an object.
+    /// What an entry means is judged when the check runs; the shape is checked
+    /// here so a scalar or a list of scalars fails at load, not mid-run.
+    fn validate_index_publishers(index: usize, source: &RegistrySource, errors: &mut Vec<String>) {
+        let Some(publishers) = &source.index_publishers else {
+            return;
+        };
+        match publishers.as_array() {
+            None => errors.push(format!(
+                "sources[{index}].index_publishers: must be a list of publisher entries (objects)"
+            )),
+            Some(entries) => {
+                for (position, entry) in entries.iter().enumerate() {
+                    if !entry.is_object() {
+                        errors.push(format!(
+                            "sources[{index}].index_publishers[{position}]: must be a publisher entry (an object)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The checks that verify an upstream index need a signer list: the
+    /// source's own `index_publishers`, or the built-in list of its registry.
+    /// An explicit `index_signature: warn` or `enforce`, and `index_copy:
+    /// verbatim`, with neither ask for a check that cannot run, so they fail at load.
+    fn validate_signer_list_present(index: usize, source: &RegistrySource, errors: &mut Vec<String>) {
+        // An empty list is no list: it verifies nothing.
+        let listed = source
+            .index_publishers
+            .as_ref()
+            .is_some_and(|list| !list.as_array().is_some_and(Vec::is_empty));
+        if listed || ocx_trust::built_in_index_publishers(&source.registry).is_some() {
+            return;
+        }
+        let refused = match source.index_signature {
+            Some(IndexSignature::Enforce) => Some(("index_signature", "enforce")),
+            Some(IndexSignature::Warn) => Some(("index_signature", "warn")),
+            Some(IndexSignature::Off) | None => None,
+        };
+        let verbatim = (source.index_copy == IndexCopy::Verbatim).then_some(("index_copy", "verbatim"));
+        for (field, setting) in refused.into_iter().chain(verbatim) {
+            // `off` is no fix for verbatim, which refuses `off` on its own.
+            let fix = if field == "index_signature" {
+                "add `index_publishers`, or set `index_signature: off`"
+            } else {
+                "add `index_publishers` to the source"
+            };
+            errors.push(format!(
+                "sources[{index}].{field}: `{setting}` needs a signer list to verify the upstream index, and \
+                 registry '{}' has no built-in one; {fix}",
+                source.registry
+            ));
+        }
+    }
+
+    /// `index_copy: verbatim` serves the upstream's index byte for byte, so
+    /// anything that rewrites the index, or writes a second signature beside
+    /// it, or leaves nothing to check the signature with, is refused.
+    fn validate_verbatim(&self, index: usize, source: &RegistrySource, errors: &mut Vec<String>) {
+        let mut conflicts = Vec::new();
+        if !source.include.is_empty() {
+            conflicts.push("include");
+        }
+        if !source.exclude.is_empty() {
+            conflicts.push("exclude");
+        }
+        if source.tags.is_some() {
+            conflicts.push("tags");
+        }
+        if source.platforms.is_some() {
+            conflicts.push("platforms");
+        }
+        if self.rewrite_pointers {
+            conflicts.push("rewrite_pointers: true");
+        }
+        if self.resign.is_some() {
+            conflicts.push("resign");
+        }
+        if self.unsigned_index == Some(true) {
+            conflicts.push("unsigned_index: true");
+        }
+        if self.index_sign.is_some() {
+            conflicts.push("index_sign");
+        }
+        if source.index_signature == Some(IndexSignature::Off) {
+            conflicts.push("index_signature: off");
+        }
+        for conflict in conflicts {
+            errors.push(format!(
+                "sources[{index}].index_copy: `verbatim` cannot combine with `{conflict}`: the upstream's \
+                 signature must still cover the index served and be checkable"
             ));
         }
     }
@@ -399,6 +656,30 @@ pub struct RegistrySource {
     /// motivating deployment.
     #[serde(default)]
     pub trusted_hosts: Vec<String>,
+
+    /// Tag subset: a tag is copied when any glob matches (`*` only, the
+    /// `include:` grammar). Absent = every tag.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+
+    /// Platform subset, canonical strings such as `linux/amd64`. Absent =
+    /// every platform.
+    #[serde(default)]
+    pub platforms: Option<Vec<String>>,
+
+    /// The upstream index check. Absent = unset; the run computes the
+    /// default (`warn` when a signer list exists, else `off`).
+    #[serde(default)]
+    pub index_signature: Option<IndexSignature>,
+
+    /// Who may sign the upstream index: a `publishers` array in the index's
+    /// own vocabulary, classified when the check runs.
+    #[serde(default)]
+    pub index_publishers: Option<serde_json::Value>,
+
+    /// Whether this source's index is rebuilt or served as the upstream's.
+    #[serde(default)]
+    pub index_copy: IndexCopy,
 }
 
 impl RegistrySource {

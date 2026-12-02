@@ -39,6 +39,20 @@ async fn build_index_store_keeps_locks_out_of_the_served_tree() {
     assert!(!store.locks_root().starts_with(&output));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_the_mirror_writes_in_place_is_readable_by_the_web_server() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir().expect("temp dir");
+    let (store, _output) = store(directory.path());
+    write_config_json(&store, AS_NAME).await.expect("write config.json");
+    let mode = std::fs::metadata(store.source_config_path(AS_NAME))
+        .expect("config.json")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
+}
+
 #[tokio::test]
 async fn write_root_refuses_a_pointer_that_does_not_parse() {
     let directory = tempfile::tempdir().expect("temp dir");

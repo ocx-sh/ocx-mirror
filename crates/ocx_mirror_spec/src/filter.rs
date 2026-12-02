@@ -422,6 +422,7 @@ mod tests {
                 asset_name: "test.tar.gz".to_string(),
                 url: Url::parse("https://example.com/test.tar.gz").unwrap(),
                 digest: None,
+                sbom: None,
             }],
             is_prerelease: prerelease,
         }
@@ -437,6 +438,7 @@ mod tests {
                 asset_name: "test.tar.gz".to_string(),
                 url: Url::parse("https://example.com/test.tar.gz").unwrap(),
                 digest: None,
+                sbom: None,
             }],
             is_prerelease: false,
         }
@@ -454,6 +456,7 @@ mod tests {
                     asset_name: "test.tar.gz".to_string(),
                     url: Url::parse("https://example.com/test.tar.gz").unwrap(),
                     digest: None,
+                    sbom: None,
                 })
                 .collect(),
             is_prerelease: false,

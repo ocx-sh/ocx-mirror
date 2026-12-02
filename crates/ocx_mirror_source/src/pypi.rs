@@ -191,6 +191,18 @@ fn parse_html(body: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// Whether `version` may reach the generated workflow, `uv pip compile -`
+/// stdin and a filesystem path.
+fn is_safe_version(version: &str) -> bool {
+    // The normalized `uv` display emits only digits, letters, `.`, the epoch
+    // `!` and the local-label `+`; `-` and `_` are normalized to `.`.
+    // `.` and `..` pass the character check but are path components.
+    !matches!(version, "" | "." | "..")
+        && version
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '!' | '+'))
+}
+
 /// Folds a file listing into the version list, dropping every version whose
 /// files are all yanked (PEP 592) and every version string that would be
 /// dangerous downstream.
@@ -208,34 +220,12 @@ fn versions_from_files(files: Vec<(String, bool)>) -> Vec<VersionInfo> {
         let version = parsed.version().to_string();
 
         // Trust boundary: filenames are attacker-controlled when an index is
-        // hostile or compromised. The version string is later piped verbatim
-        // into `uv pip compile -` stdin as `{package}=={version}` — a newline
-        // smuggles a second requirement line ("evil @ https://attacker/…")
-        // that resolves, hash-self-verifies against the attacker's own bytes,
-        // and publishes under the legit tag; the same string also joins a
-        // filesystem path for the derived lock. Reject any version carrying
-        // whitespace, a control char, or a path separator BEFORE it reaches
-        // either sink. This is orthogonal to PEP 440 parseability: a
-        // weird-but-safe scheme still mirrors — only dangerous characters are
-        // rejected, never "doesn't parse".
-        if let Some(bad) = version
-            .chars()
-            .find(|ch| ch.is_whitespace() || ch.is_control() || *ch == '/' || *ch == '\\')
-        {
-            log::warn!(
-                "dropping PyPI release with unsafe version string {version:?} (contains {bad:?}); \
-                 a hostile index cannot smuggle a requirement line or path traversal through it"
-            );
-            continue;
-        }
-        // Same boundary, different sinks: `.`/`..` are real parent/self path
-        // components once `work_dir.join(version)` runs, and a leading `-`
-        // reaches `--version <V>` in the generated workflow where clap would
-        // read it as a flag.
-        if version.is_empty() || version == "." || version == ".." || version.starts_with('-') {
+        // hostile or compromised, and the version reaches `uv pip compile -`
+        // stdin, a filesystem path and a rendered workflow `run:` line.
+        if !is_safe_version(&version) {
             log::warn!(
                 "dropping PyPI release with unsafe version string {version:?}; \
-                 it would act as a path component or CLI flag downstream"
+                 it holds a character outside PEP 440 or would act as a path component"
             );
             continue;
         }
@@ -256,6 +246,8 @@ fn versions_from_files(files: Vec<(String, bool)>) -> Vec<VersionInfo> {
             assets: HashMap::new(),
             asset_digests: HashMap::new(),
             is_prerelease,
+            sboms: HashMap::new(),
+            sbom_default: None,
         })
         .collect()
 }

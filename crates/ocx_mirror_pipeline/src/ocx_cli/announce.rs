@@ -12,6 +12,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use super::sign::ocx_child_env;
 use super::{failure_detail, forward_ocx_env};
 use ocx_mirror_spec::{AnnounceConfig, WriteTransport};
 
@@ -199,6 +200,7 @@ pub async fn invoke_announce(
     let mut cmd = tokio::process::Command::new(ocx_binary);
     cmd.args(&args);
     forward_ocx_env(&mut cmd);
+    ocx_child_env(&mut cmd, None);
     // Tokio leaves a child running when its future is dropped; on timeout that
     // would orphan an announce still talking to the registry.
     cmd.kill_on_drop(true);

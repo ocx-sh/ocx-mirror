@@ -26,7 +26,7 @@ use ocx_oci::client::error::ClientError;
 use ocx_oci::client::{PUSH_CHUNK_SIZE, REGISTRY_CONNECT_TIMEOUT, REGISTRY_READ_TIMEOUT};
 use ocx_oci::native::oci_client::client::BlobMountResponse;
 use ocx_oci::native::oci_client::errors::{OciDistributionError, OciErrorCode};
-use ocx_oci::{Descriptor, Digest, ImageIndexEntry, Manifest, PackageRef, Reference, native};
+use ocx_oci::{Descriptor, Digest, ImageIndexEntry, Manifest, PackageRef, Platform, Reference, native};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 use ocx_mirror_error::MirrorError;
@@ -455,6 +455,11 @@ pub struct CopyContext {
     /// also give — 21 tags over 9 indexes is an ordinary package, and every
     /// one of them re-declares the same signature.
     pub carried_referrers: Arc<Mutex<HashSet<(String, Digest)>>>,
+    /// Destination repositories (`registry/repository`) that accepted at
+    /// least one write — manifest PUT or blob upload PUT — in this run. A
+    /// refused write is retried only for a repository listed here; see
+    /// [`retry_write`].
+    pub accepted_writes: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 /// One tag to copy, and the manifest digest it names (C-021).
@@ -509,6 +514,142 @@ enum SubjectCarriage {
     Absent,
     /// A referrer manifest, whose `subject` is the whole reason it exists.
     Present,
+}
+
+/// Which platform manifests of a tag's own image index a copy walks.
+///
+/// Applied at the top of the walk only: referrers, sidecars and nested
+/// indexes below it are copied whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PlatformFilter {
+    /// Every platform manifest; the copy of a source without `platforms:`.
+    #[default]
+    All,
+    /// Only the platform manifests whose descriptor matches one of these.
+    Only(Vec<Platform>),
+}
+
+impl PlatformFilter {
+    /// Whether `offered` satisfies one of the wanted platforms, by ocx's own
+    /// compatibility rule (`ocx_oci::is_compatible`). [`Self::All`] keeps all.
+    pub fn keeps(&self, offered: &Platform) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(wanted) => wanted.iter().any(|required| ocx_oci::is_compatible(required, offered)),
+        }
+    }
+
+    /// Whether this image-index descriptor is kept. A descriptor without a
+    /// usable `platform` (an attestation, `unknown/unknown`) is not a
+    /// candidate, so [`Self::Only`] drops it.
+    pub fn keeps_entry(&self, entry: &ImageIndexEntry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(_) => Platform::candidate_from_descriptor(entry).is_some_and(|offered| self.keeps(&offered)),
+        }
+    }
+}
+
+/// The platform an OCI image config declares through `os`, `architecture` and
+/// `variant`.
+///
+/// A config that does not declare one (an ocx package's own metadata config,
+/// an unsupported pair, bytes that are not JSON) is platform-agnostic, as
+/// ocx treats every bare manifest (`Platform::from_image_manifest`).
+pub fn config_platform(config: &[u8]) -> Platform {
+    let Ok(config) = serde_json::from_slice::<serde_json::Value>(config) else {
+        return Platform::Any;
+    };
+    let (Some(os), Some(architecture)) = (config["os"].as_str(), config["architecture"].as_str()) else {
+        return Platform::Any;
+    };
+    let mut declared = format!("{os}/{architecture}");
+    if let Some(variant) = config["variant"].as_str().filter(|variant| !variant.is_empty()) {
+        declared.push('/');
+        declared.push_str(variant);
+    }
+    declared.parse().unwrap_or(Platform::Any)
+}
+
+/// Pull one config blob through `client` from `blob`'s repository, verified against `digest`, and read
+/// the platform it declares ([`config_platform`]).
+///
+/// # Errors
+///
+/// [`CopyError::SourceUnavailable`] when the pull fails; the digest and size
+/// refusals of the copy walk otherwise.
+pub async fn pull_config_platform(
+    client: &native::Client,
+    blob: &Reference,
+    config: &Descriptor,
+) -> Result<Platform, CopyError> {
+    let (digest, size) = descriptor_target(&config.digest, config.size)?;
+    let mut body = Vec::with_capacity(capacity_hint(size));
+    let sink = BoundedSink {
+        buffer: &mut body,
+        remaining: size,
+    };
+    client
+        .pull_blob(&addressed(blob, &digest), config.digest.as_str(), sink)
+        .await
+        .map_err(|error| CopyError::SourceUnavailable(format!("config {digest}: {error}")))?;
+    verify_digest(&digest, &body)?;
+    Ok(config_platform(&body))
+}
+
+/// The children `filter` leaves of an image index, or `None` when the document
+/// is not narrowed (not an index, [`PlatformFilter::All`], or every descriptor
+/// kept). A descriptor with no `platform` is dropped under
+/// [`PlatformFilter::Only`].
+fn narrowed_children(manifest: &Manifest, filter: &PlatformFilter) -> Result<Option<Vec<(Digest, u64)>>, CopyError> {
+    let (PlatformFilter::Only(_), Manifest::ImageIndex(index)) = (filter, manifest) else {
+        return Ok(None);
+    };
+    let kept: Vec<&ImageIndexEntry> = index
+        .manifests
+        .iter()
+        .filter(|entry| filter.keeps_entry(entry))
+        .collect();
+    if kept.len() == index.manifests.len() {
+        return Ok(None);
+    }
+    kept.into_iter()
+        .map(|entry| descriptor_target(&entry.digest, entry.size))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The platform of a tag's content when that content is a single image
+/// manifest, read from the **source** (manifest through the read seam, config
+/// through the source client) before anything is copied; `None` for an image
+/// index.
+///
+/// # Errors
+///
+/// [`CopyError`] as the copy walk's own source reads raise it.
+pub async fn source_single_platform(
+    source_reference: &Reference,
+    digest: &Digest,
+    context: &CopyContext,
+) -> Result<Option<Platform>, CopyError> {
+    let identifier = source_identifier(source_reference).clone_with_digest(digest.clone());
+    let fetched = context
+        .source_index
+        .fetch_manifest_raw_bytes(&identifier)
+        .await
+        .map_err(|error| CopyError::SourceUnavailable(format!("{identifier}: {error}")))?;
+    let Some((bytes, _reported, manifest)) = fetched else {
+        return Err(CopyError::ContentMissing {
+            content: digest.clone(),
+        });
+    };
+    verify_digest(digest, &bytes)?;
+    match manifest {
+        Manifest::Image(image) => pull_config_platform(&context.source_client, source_reference, &image.config)
+            .await
+            .map(Some),
+        Manifest::ImageIndex(_) => Ok(None),
+    }
 }
 
 /// What a manifest walk carries besides its own bytes (C-060…C-063).
@@ -791,7 +932,7 @@ pub fn tag_copy_plan(tags: &BTreeMap<String, RootTag>) -> Vec<TagCopyPlan> {
 /// predicates long, so a `LazyLock<Regex>` would cost a dependency edge and a
 /// first-call compile to express less clearly. Length is checked in bytes, which
 /// is exact here because every accepted character is ASCII.
-fn is_legal_oci_tag(tag: &str) -> bool {
+pub fn is_legal_oci_tag(tag: &str) -> bool {
     let mut characters = tag.chars();
     let Some(first) = characters.next() else {
         return false;
@@ -1143,6 +1284,100 @@ where
     }
 }
 
+/// The request URL of a `403 permission_denied: write_package` refusal, or
+/// `None` for any other error.
+///
+/// GHCR answers some single writes with this body and then accepts identical
+/// writes before and after (two runs of this mirror, plus reports from other
+/// projects; the cause is not known). The body is the only signature seen: a
+/// 403 with another body, or another status, is a real refusal.
+fn write_denial(error: &OciDistributionError) -> Option<&str> {
+    const SIGNATURE: &str = "permission_denied: write_package";
+    match error {
+        OciDistributionError::ServerError {
+            code: 403,
+            url,
+            message,
+        } if message.contains(SIGNATURE) => Some(url),
+        OciDistributionError::RegistryError {
+            status: 403,
+            envelope,
+            url,
+        } if envelope.errors.iter().any(|entry| entry.message.contains(SIGNATURE)) => Some(url),
+        _ => None,
+    }
+}
+
+/// The repository a write targets and the run's set of repositories that
+/// accepted a write, for [`retry_write`]'s precondition.
+struct WriteScope<'a> {
+    accepted: &'a std::sync::Mutex<HashSet<String>>,
+    repository: &'a str,
+}
+
+/// Like [`retry_while`] for a destination write, which additionally retries
+/// `denied` once the repository has accepted a write in this run.
+///
+/// The precondition is the point: without it a credential that lacks write
+/// access (no `packages: write`, an unlinked package) would retry every push
+/// `max_retries` times with backoff before reporting the same refusal. A
+/// repository that already took a write proves the credential can write, so a
+/// later identical refusal is the intermittent kind. Each retry is announced
+/// through `warn` so a run shows whether it fired.
+async fn retry_write<T, E, F, Fut>(
+    max_retries: u32,
+    scope: WriteScope<'_>,
+    what: &str,
+    rate_limited: impl Fn(&E) -> bool,
+    denied: impl Fn(&E) -> bool,
+    warn: impl Fn(&str),
+    mut operation: F,
+) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let WriteScope { accepted, repository } = scope;
+    let mut attempt = 0;
+    loop {
+        match operation().await {
+            Ok(value) => {
+                accepted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(repository.to_string());
+                return Ok(value);
+            }
+            Err(error) if attempt < max_retries && rate_limited(&error) => {
+                attempt += 1;
+                tracing::debug!("destination rate-limited; retry {attempt} of {max_retries}");
+                tokio::time::sleep(retry_delay(attempt)).await;
+            }
+            Err(error)
+                if attempt < max_retries
+                    && denied(&error)
+                    && accepted
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains(repository) =>
+            {
+                attempt += 1;
+                warn(&format!(
+                    "destination refused write of {what} to {repository} with 403 permission_denied: write_package \
+                     after accepting earlier writes; retry {attempt} of {max_retries}"
+                ));
+                tokio::time::sleep(retry_delay(attempt)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// `registry/repository` key of the destination's accepted-writes set.
+fn repository_key(reference: &Reference) -> String {
+    format!("{}/{}", reference.registry(), reference.repository())
+}
+
 /// Run `work` holding one permit from the **run-scoped** blob pool.
 ///
 /// The memory ceiling is `max_blobs × largest_blob`, and it holds only because
@@ -1227,6 +1462,9 @@ fn addressed(reference: &Reference, digest: &Digest) -> Reference {
 /// write. The recursion discards its children's — only a tag's own `content`
 /// digest is a dispatch object.
 ///
+/// `filter` narrows which platform manifests of the tag's own image index are
+/// walked; [`PlatformFilter::All`] copies every one.
+///
 /// # Errors
 ///
 /// [`CopyError`] — fails the package, never the run. A digest mismatch names
@@ -1236,6 +1474,7 @@ pub async fn copy_manifest_tree(
     destination_reference: &Reference,
     digest: &Digest,
     context: &CopyContext,
+    filter: &PlatformFilter,
 ) -> Result<(CopyStats, Vec<u8>), CopyError> {
     copy_manifest_tree_at(
         source_reference,
@@ -1244,6 +1483,7 @@ pub async fn copy_manifest_tree(
         context,
         0,
         Carriage::root(),
+        filter,
     )
     .await
 }
@@ -1263,6 +1503,7 @@ async fn copy_manifest_tree_at(
     context: &CopyContext,
     depth: usize,
     carriage: Carriage,
+    filter: &PlatformFilter,
 ) -> Result<(CopyStats, Vec<u8>), CopyError> {
     within_depth(digest, depth)?;
     let identifier = source_identifier(source_reference).clone_with_digest(digest.clone());
@@ -1294,12 +1535,25 @@ async fn copy_manifest_tree_at(
         )));
     }
 
+    // `platforms:` — top of the walk only (every recursion below passes `All`).
+    // An image index narrowed to some of its platforms is not pushed, nor are
+    // the referrers whose subject it is: the new index the subset pushes has
+    // another digest, and the subject would not exist at the destination. A
+    // single manifest has no descriptor to filter; `subset_platforms` judges
+    // its config.
+    let narrowed = narrowed_children(&manifest, filter)?;
+    let narrowed_index = narrowed.is_some();
+
     let mut stats = CopyStats {
-        manifests: 1,
+        manifests: usize::from(!narrowed_index),
         ..CopyStats::default()
     };
 
-    match child_references(&manifest)? {
+    let references = match narrowed {
+        Some(children) => ChildReferences::Manifests(children),
+        None => child_references(&manifest)?,
+    };
+    match references {
         ChildReferences::Manifests(children) => {
             // An image index's children are the platform manifests, and copying
             // them one after another made a package's cost the *sum* of nine
@@ -1328,6 +1582,7 @@ async fn copy_manifest_tree_at(
                         context,
                         depth + 1,
                         carriage.child(),
+                        &PlatformFilter::All,
                     ))
                     .await?;
                     Ok::<_, CopyError>(child_stats)
@@ -1360,6 +1615,9 @@ async fn copy_manifest_tree_at(
         }
     }
 
+    if narrowed_index {
+        return Ok((stats, bytes));
+    }
     push_manifest(
         destination_reference,
         &bytes,
@@ -1440,6 +1698,47 @@ async fn push_canonical_tag(
     push_manifest(&canonical, bytes, content_type, context, subject).await
 }
 
+/// Where the subset's new image index is pushed: a tag-addressed `destination`
+/// keeps its tag; a digest-addressed one (`publish_tags: false`) names the
+/// upstream content, so it is re-addressed by the new index's own digest — a
+/// registry refuses a body whose hash differs from the digest it is PUT under.
+fn subset_index_target(destination: &Reference, digest: &Digest) -> Reference {
+    if destination.digest().is_some() {
+        addressed(destination, digest)
+    } else {
+        destination.clone()
+    }
+}
+
+/// Push the image index a platform subset built (C-103) to `destination`,
+/// with its `sha256.<hex>` keep tag when `canonical_tags` is on.
+///
+/// # Errors
+///
+/// [`CopyError::PushRejected`] and the other push failures of the copy walk.
+pub async fn push_subset_index(
+    destination: &Reference,
+    digest: &Digest,
+    bytes: &[u8],
+    context: &CopyContext,
+) -> Result<(), CopyError> {
+    const IMAGE_INDEX: &str = "application/vnd.oci.image.index.v1+json";
+    let destination = &subset_index_target(destination, digest);
+    push_manifest(destination, bytes, IMAGE_INDEX, context, SubjectCarriage::Absent).await?;
+    if context.canonical_tags {
+        push_canonical_tag(
+            destination,
+            digest,
+            bytes,
+            IMAGE_INDEX,
+            context,
+            SubjectCarriage::Absent,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Push one manifest's bytes verbatim, retrying only a rate limit.
 ///
 /// `subject` decides how a `405` is read (C-063) and nothing else: a
@@ -1462,19 +1761,30 @@ async fn push_manifest(
         CopyError::MalformedManifest(format!("manifest declares an unusable media type '{content_type}'"))
     })?;
 
-    retry_while(context.max_retries, is_rate_limited, || {
-        // Cloned per attempt: a manifest is bounded by MANIFEST_FETCH_CEILING,
-        // so the copy is cheap and the alternative (holding a `bytes::Bytes`)
-        // would name a crate this package does not depend on directly.
-        let body = bytes.to_vec();
-        let header = header.clone();
-        async move {
-            context
-                .destination_client
-                .push_manifest_raw(destination_reference, body, header)
-                .await
-        }
-    })
+    retry_write(
+        context.max_retries,
+        WriteScope {
+            accepted: &context.accepted_writes,
+            repository: &repository_key(destination_reference),
+        },
+        &destination_reference.to_string(),
+        is_rate_limited,
+        |error| write_denial(error).is_some(),
+        |message| tracing::warn!("{message}"),
+        || {
+            // Cloned per attempt: a manifest is bounded by MANIFEST_FETCH_CEILING,
+            // so the copy is cheap and the alternative (holding a `bytes::Bytes`)
+            // would name a crate this package does not depend on directly.
+            let body = bytes.to_vec();
+            let header = header.clone();
+            async move {
+                context
+                    .destination_client
+                    .push_manifest_raw(destination_reference, body, header)
+                    .await
+            }
+        },
+    )
     .await
     .map_err(|error| push_failure(destination_reference, subject, &error))?;
 
@@ -1656,6 +1966,12 @@ impl UploadFailure {
         }
     }
 
+    /// A `write_package` refusal of the finalising blob PUT, which carries
+    /// `digest=`; a refused session POST does not and stays a first-answer failure.
+    fn is_refused_put(&self) -> bool {
+        matches!(self, Self::Push(error) if write_denial(error).is_some_and(|url| url.contains("digest=")))
+    }
+
     fn into_copy_error(self, digest: &Digest) -> CopyError {
         match self {
             Self::Pull(error) => CopyError::SourceUnavailable(format!("blob {digest}: {error}")),
@@ -1756,29 +2072,40 @@ async fn upload(
     // finished — and a 221 MB layer spends its entire transfer in this call
     // with nothing on stderr to show for it.
     tracing::info!("pulling blob {digest} ({size} bytes)");
-    retry_while(context.max_retries, UploadFailure::retryable, || async {
-        let mut body = Vec::with_capacity(capacity_hint(size));
-        // Bounded by the descriptor's own claim, not just pre-sized by it —
-        // see `BoundedSink`. `size` has already passed `BLOB_SIZE_CEILING`.
-        let sink = BoundedSink {
-            buffer: &mut body,
-            remaining: size,
-        };
-        context
-            .source_client
-            .pull_blob(&source, digest_string, sink)
-            .await
-            .map_err(UploadFailure::Pull)?;
+    retry_write(
+        context.max_retries,
+        WriteScope {
+            accepted: &context.accepted_writes,
+            repository: &repository_key(destination_reference),
+        },
+        digest_string,
+        UploadFailure::retryable,
+        UploadFailure::is_refused_put,
+        |message| tracing::warn!("{message}"),
+        || async {
+            let mut body = Vec::with_capacity(capacity_hint(size));
+            // Bounded by the descriptor's own claim, not just pre-sized by it —
+            // see `BoundedSink`. `size` has already passed `BLOB_SIZE_CEILING`.
+            let sink = BoundedSink {
+                buffer: &mut body,
+                remaining: size,
+            };
+            context
+                .source_client
+                .pull_blob(&source, digest_string, sink)
+                .await
+                .map_err(UploadFailure::Pull)?;
 
-        verify_digest(digest, &body).map_err(UploadFailure::Verify)?;
+            verify_digest(digest, &body).map_err(UploadFailure::Verify)?;
 
-        context
-            .destination_client
-            .push_blob(destination_reference, body, digest_string)
-            .await
-            .map_err(UploadFailure::Push)?;
-        Ok(())
-    })
+            context
+                .destination_client
+                .push_blob(destination_reference, body, digest_string)
+                .await
+                .map_err(UploadFailure::Push)?;
+            Ok(())
+        },
+    )
     .await
     .map_err(|failure| failure.into_copy_error(digest))
 }
@@ -1975,6 +2302,7 @@ async fn copy_referrers(
                 context,
                 depth,
                 Carriage::referrer(referrer_hop),
+                &PlatformFilter::All,
             ))
             .await?;
             if route == ReferrerDestination::Fallback {
@@ -2082,6 +2410,7 @@ async fn copy_sidecars(
             context,
             depth,
             Carriage::sidecar(),
+            &PlatformFilter::All,
         ))
         .await?;
         stats.merge(carried);
@@ -2253,7 +2582,7 @@ pub async fn copy_description(
         DESCRIPTION_TAG,
         &digest,
     );
-    copy_manifest_tree(source_reference, &destination, &digest, context).await?;
+    copy_manifest_tree(source_reference, &destination, &digest, context, &PlatformFilter::All).await?;
     Ok(())
 }
 
@@ -2280,16 +2609,21 @@ pub async fn copy_description(
 /// *presence* is never a failure — that refusal was v1's, and removing it is
 /// the point of this work package.
 ///
+/// Over what `filter` (`platforms:`) leaves of the tag's image index: the
+/// platform manifests it drops, and the referrers of an index it narrows, are
+/// not measured.
+///
 /// # Errors
 ///
 /// [`CopyError`] — an aggregating variant fails the package;
 /// [`CopyError::Abort`] (a destination probe with no authoritative answer)
 /// aborts the whole run, exactly as it does on the copy path.
-pub async fn missing_descriptors(
+pub async fn missing_descriptors_for(
     source_reference: &Reference,
     destination_reference: &Reference,
     digest: &Digest,
     context: &CopyContext,
+    filter: &PlatformFilter,
 ) -> Result<Vec<(Digest, u64)>, CopyError> {
     missing_descriptors_at(
         source_reference,
@@ -2298,11 +2632,12 @@ pub async fn missing_descriptors(
         context,
         0,
         Carriage::root(),
+        filter,
     )
     .await
 }
 
-/// [`missing_descriptors`] with the recursion depth and signature carriage
+/// [`missing_descriptors_for`] with the recursion depth and signature carriage
 /// threaded through.
 ///
 /// The `--dry-run` walk recurses exactly as the copy walk does, so it needs the
@@ -2316,6 +2651,7 @@ async fn missing_descriptors_at(
     context: &CopyContext,
     depth: usize,
     carriage: Carriage,
+    filter: &PlatformFilter,
 ) -> Result<Vec<(Digest, u64)>, CopyError> {
     within_depth(digest, depth)?;
     let identifier = source_identifier(source_reference).clone_with_digest(digest.clone());
@@ -2339,7 +2675,13 @@ async fn missing_descriptors_at(
     }
 
     let mut missing = Vec::new();
-    match child_references(&manifest)? {
+    let narrowed = narrowed_children(&manifest, filter)?;
+    let narrowed_index = narrowed.is_some();
+    let references = match narrowed {
+        Some(children) => ChildReferences::Manifests(children),
+        None => child_references(&manifest)?,
+    };
+    match references {
         ChildReferences::Manifests(children) => {
             for (child_digest, _size) in children {
                 let child_source = addressed(source_reference, &child_digest);
@@ -2351,6 +2693,7 @@ async fn missing_descriptors_at(
                     context,
                     depth + 1,
                     carriage.child(),
+                    &PlatformFilter::All,
                 ))
                 .await?;
                 missing.extend(nested);
@@ -2368,7 +2711,8 @@ async fn missing_descriptors_at(
         }
     }
 
-    if let Some(hop) = carriage.hop {
+    // A narrowed index is replaced, so its referrers are not carried.
+    if let (Some(hop), false) = (carriage.hop, narrowed_index) {
         missing.extend(
             missing_signature_descriptors(source_reference, destination_reference, digest, context, depth, hop).await?,
         );
@@ -2376,7 +2720,7 @@ async fn missing_descriptors_at(
     Ok(missing)
 }
 
-/// The referrer and sidecar half of [`missing_descriptors`] (C-065).
+/// The referrer and sidecar half of [`missing_descriptors_for`] (C-065).
 ///
 /// Split out rather than inlined so the walk above reads as one shape — fetch,
 /// verify, decompose, probe — with the signature surface named once beside it.
@@ -2409,6 +2753,7 @@ async fn missing_signature_descriptors(
                     context,
                     depth,
                     Carriage::referrer(referrer_hop),
+                    &PlatformFilter::All,
                 ))
                 .await?,
             );
@@ -2436,6 +2781,7 @@ async fn missing_signature_descriptors(
                 context,
                 depth,
                 Carriage::sidecar(),
+                &PlatformFilter::All,
             ))
             .await?,
         );

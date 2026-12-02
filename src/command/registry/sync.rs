@@ -36,10 +36,11 @@ impl Sync {
     /// # Errors
     ///
     /// Whatever `load_registry_spec` and `execute_registry_sync` return —
-    /// C-040's whole-run abort class propagates verbatim, and a run with any
+    /// C-040's whole-run abort class propagates verbatim. A run with any
     /// per-package failure returns
     /// [`MirrorError::ExecutionFailed`](crate::error::MirrorError::ExecutionFailed)
-    /// (exit 1).
+    /// (exit 1), except under fail-fast, where a package failure with a slug
+    /// returns that error and its own code.
     ///
     /// The two classes reach the exit code by different routes on purpose. A
     /// whole-run abort short-circuits at its `?` and **renders no report**,
@@ -48,14 +49,23 @@ impl Sync {
     /// operator sees which packages failed rather than only that some did.
     pub async fn execute(&self, printer: &DataInterface) -> Result<(), MirrorError> {
         let spec = spec::load_registry_spec(&self.spec).await?;
-        let report = execute_registry_sync(&spec, &self.options).await?;
+        let mut report = execute_registry_sync(&spec, &self.options).await?;
         report_registry_sync(&report, self.options.format, printer);
 
-        match failed_packages(&report) {
-            None => Ok(()),
-            Some(errors) => Err(MirrorError::ExecutionFailed(errors)),
-        }
+        let fail_fast = self.options.fail_fast || spec.on_error == spec::OnError::FailFast;
+        run_error(&mut report, fail_fast).map_or(Ok(()), Err)
     }
+}
+
+/// The error a finished run exits with, if any. Under fail-fast it is the
+/// slugged failure of the package that stopped the run, so the process exits
+/// with that package's own code; otherwise every failure, at exit 1.
+fn run_error(report: &mut RegistrySyncReport, fail_fast: bool) -> Option<MirrorError> {
+    let errors = failed_packages(report)?;
+    Some(match report.first_package_error.take() {
+        Some(error) if fail_fast => error,
+        _ => MirrorError::ExecutionFailed(errors),
+    })
 }
 
 /// One message per failed package, or `None` when the run is clean.
@@ -79,6 +89,9 @@ fn failed_packages(report: &RegistrySyncReport) -> Option<Vec<String>> {
     }
     let mut errors = Vec::new();
     for source in &report.sources {
+        if let Some(detail) = &source.index.failure_detail {
+            errors.push(format!("{}: {detail}", source.as_name));
+        }
         for package in &source.packages {
             if package.outcome == PackageOutcome::Failed {
                 errors.push(format!(

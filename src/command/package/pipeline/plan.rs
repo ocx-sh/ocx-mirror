@@ -128,6 +128,11 @@ pub struct PlanAssetEntry {
     /// the source declared none — `prepare --plan` then skips the check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// The upstream SBOM resolved for this platform. Absent when the
+    /// spec has no `sbom:` or the upstream publishes none, so plans written
+    /// before the field existed round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sbom: Option<ocx_mirror_source::url_index::SbomRef>,
 }
 
 /// A single version entry in the plan output.
@@ -397,6 +402,17 @@ async fn build_plan_report(
     // Resolve assets per effective variant — same logic as sync.rs.
     let effective_variants = spec.effective_variants();
     let mut resolved_versions = Vec::new();
+    let sbom_patterns = match spec.sbom.as_ref() {
+        Some(sbom) => Some(
+            sbom.assets
+                .as_ref()
+                .map(|a| a.compiled())
+                .transpose()
+                .map_err(|e| MirrorError::SpecInvalid(vec![e]))?
+                .unwrap_or_default(),
+        ),
+        None => None,
+    };
 
     for variant in &effective_variants {
         let patterns = variant
@@ -412,10 +428,18 @@ async fn build_plan_report(
                 // (out-of-window or excluded per `platforms.<p>` applicability).
                 // These then never reach plan.json, so discover never reports
                 // them as "missing" and the pair is never scheduled/built/tested.
-                let platforms: Vec<_> = platforms
+                let mut platforms: Vec<_> = platforms
                     .into_iter()
                     .filter(|asset| spec.platform_applies(&version_info.version, &asset.platform.to_string()))
                     .collect();
+
+                // An SBOM conflict fails this version only (C-003).
+                if let Some(patterns) = &sbom_patterns
+                    && let Err(message) = resolver::resolve_sboms(version_info, &mut platforms, patterns)
+                {
+                    log::error!("[{}] {}", spec.name, MirrorError::SbomAmbiguous(message));
+                    continue;
+                }
 
                 let tagged = match &variant.name {
                     Some(name) => format!("{name}-{normalized}"),
@@ -521,6 +545,7 @@ fn build_version_entries(
                     asset_name: pa.asset_name.clone(),
                     url: pa.url.clone(),
                     digest: pa.digest.clone(),
+                    sbom: pa.sbom.clone(),
                 })
                 .collect();
 

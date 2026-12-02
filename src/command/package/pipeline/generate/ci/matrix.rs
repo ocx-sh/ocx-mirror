@@ -608,7 +608,7 @@ pub fn derived_locks_artifact(is_pypi: bool) -> String {
 /// directory, so the subtree travels whole and both the test job and
 /// `pipeline push`'s `enumerate_env_manifests` resolve those paths against
 /// `bundles/{V}/`.
-pub fn prepare_flatten_script(is_env: bool) -> &'static str {
+pub fn prepare_flatten_script(is_env: bool, sbom: bool) -> String {
     if is_env {
         r#"          # The prepared env subtree travels whole: env-manifest.json names its
           # metadata and layers relative to this version directory.
@@ -621,7 +621,19 @@ pub fn prepare_flatten_script(is_env: bool) -> &'static str {
           if [ -d ".ocx-mirror/${V_SLUG}" ]; then
             cp -R ".ocx-mirror/${V_SLUG}" "bundles/${V}"
           fi"#
+        .to_string()
     } else {
+        // `pipeline prepare` writes the downloaded asset's digest beside the
+        // bundle; push reads it back to list the asset in the minimal SBOM.
+        // `if`, not `&&`: a missing file must not end the loop under `set -e`.
+        let hash_copy = if sbom {
+            r#"
+            if [ -f "${platform_dir}bundle.asset-sha256.json" ]; then
+              cp "${platform_dir}bundle.asset-sha256.json" "bundles/bundle-${V}-${P_SLUG}.asset-sha256.json"
+            fi"#
+        } else {
+            ""
+        };
         r#"          # Flatten .ocx-mirror/{V}/{P}/bundle.tar.xz → bundles/bundle-{V}-{P_slug}.tar.xz
           # and copy the per-platform metadata.json written by `pipeline prepare`
           # as sibling so `ocx package test` auto-discovers the correct override
@@ -640,8 +652,9 @@ pub fn prepare_flatten_script(is_env: bool) -> &'static str {
             [ -d "${platform_dir}" ] || continue
             P_SLUG=$(basename "${platform_dir}")
             cp "${platform_dir}bundle.tar.xz" "bundles/bundle-${V}-${P_SLUG}.tar.xz"
-            cp "${platform_dir}metadata.json" "bundles/bundle-${V}-${P_SLUG}-metadata.json"
+            cp "${platform_dir}metadata.json" "bundles/bundle-${V}-${P_SLUG}-metadata.json"{HASH_COPY}
           done"#
+            .replace("{HASH_COPY}", hash_copy)
     }
 }
 
@@ -652,7 +665,12 @@ pub fn prepare_flatten_script(is_env: bool) -> &'static str {
 /// `env-manifest.json` and set `METADATA` + `LAYERS` for the
 /// `-m <metadata> <layers…>` form, picking the entry that matches this leg's
 /// libc: a musl container leg tests the musl env of a dual-libc package, while
-/// both legs of a single-env package see its one featureless entry.
+/// both legs of a single-env package see its one featureless entry. When
+/// `libc_wheels_keys` (some `wheels:` key carries a `libc.` feature, so
+/// `prepare` can write a libc-stamped entry), a native Linux leg counts as glibc
+/// (GHA runners are glibc) and finds a `+libc.glibc` entry; a featureless entry
+/// is still served by the bare-platform fallback. Other specs render the
+/// bare-only lookup, as they always have.
 ///
 /// The jq resolution is deliberately guarded (`2>/dev/null || true`, `// empty`)
 /// so a genuine miss — a version whose prepare leg failed and uploaded no
@@ -666,13 +684,29 @@ pub fn prepare_flatten_script(is_env: bool) -> &'static str {
 /// reaches `ocx package test` as part of the path and fails it with os error
 /// 123. `| tr -d '\r'` sits inside the pipeline so `|| true` still swallows a
 /// genuine miss — `pipefail` propagates jq's exit through it unchanged.
-pub fn test_target_resolve_script(is_env: bool) -> &'static str {
+pub fn test_target_resolve_script(is_env: bool, libc_wheels_keys: bool) -> String {
     if is_env {
-        r#"            VERSION_DIR="bundles/${VERSION}"
+        let (comment, native_glibc) = if libc_wheels_keys {
+            (NATIVE_GLIBC_COMMENT, NATIVE_GLIBC_BRANCH)
+        } else {
+            (BARE_NATIVE_COMMENT, "")
+        };
+        ENV_RESOLVE_TEMPLATE
+            .replace("{LIBC_COMMENT}", comment)
+            .replace("{NATIVE_GLIBC}", native_glibc)
+    } else {
+        r#"            BUNDLE="bundles/bundle-${VERSION}-${{ matrix.platform_slug }}.tar.xz""#.to_string()
+    }
+}
+
+const BARE_NATIVE_COMMENT: &str = "            # per-libc index entry. Native legs declare no libc and stay bare.\n";
+const NATIVE_GLIBC_COMMENT: &str = "            # per-libc index entry. A native Linux leg is glibc; other native legs\n            # declare no libc and stay bare.\n";
+const NATIVE_GLIBC_BRANCH: &str = "                  '')\n                    case \"${TEST_PLATFORM}\" in\n                      linux/*) TEST_PLATFORM=\"${TEST_PLATFORM}+libc.glibc\" ;;\n                    esac\n                    ;;\n";
+
+const ENV_RESOLVE_TEMPLATE: &str = r#"            VERSION_DIR="bundles/${VERSION}"
             # The leg's own libc, declared on `--platform` as an os_feature so
             # dependency resolution (the env's private interpreter) can select a
-            # per-libc index entry. Native legs declare no libc and stay bare.
-            TEST_PLATFORM="${{ matrix.platform }}"
+{LIBC_COMMENT}            TEST_PLATFORM="${{ matrix.platform }}"
             case "${TEST_PLATFORM}" in
               # A platform key that already declares its own os.features is
               # authoritative — appending a second one would not even parse.
@@ -681,7 +715,7 @@ pub fn test_target_resolve_script(is_env: bool) -> &'static str {
                 case "${{ matrix.container_libc }}" in
                   musl) TEST_PLATFORM="${TEST_PLATFORM}+libc.musl" ;;
                   gnu) TEST_PLATFORM="${TEST_PLATFORM}+libc.glibc" ;;
-                esac
+{NATIVE_GLIBC}                esac
                 ;;
             esac
             ENV_JSON=$(jq -c --arg p "${{ matrix.platform }}" --arg full "${TEST_PLATFORM}" '([.envs[] | select(.platform == $full)] + [.envs[] | select(.platform == $p)]) | first // empty' "${VERSION_DIR}/env-manifest.json" 2>/dev/null | tr -d '\r' || true)
@@ -689,8 +723,4 @@ pub fn test_target_resolve_script(is_env: bool) -> &'static str {
             LAYERS=""
             for rel in $(printf '%s' "${ENV_JSON}" | jq -r '.layers[].path // empty' 2>/dev/null | tr -d '\r' || true); do
               LAYERS="${LAYERS} ${VERSION_DIR}/${rel}"
-            done"#
-    } else {
-        r#"            BUNDLE="bundles/bundle-${VERSION}-${{ matrix.platform_slug }}.tar.xz""#
-    }
-}
+            done"#;

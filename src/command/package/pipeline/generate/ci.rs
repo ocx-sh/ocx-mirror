@@ -5,9 +5,11 @@
 //! scripts from `mirror.yml` using baked-in templates.
 
 mod aux_workflows;
+mod backfill;
 mod drift;
 mod matrix;
 mod permissions;
+mod sbom;
 mod slot;
 
 // Glob rather than a named list: the `#[path]` test modules reach the
@@ -15,9 +17,11 @@ mod slot;
 // surface visible to them without ci.rs having to name items it does not
 // itself call (which `-D unused-imports` would then reject).
 use aux_workflows::*;
+use backfill::*;
 use drift::*;
 use matrix::*;
 use permissions::*;
+use sbom::*;
 use slot::*;
 
 use std::collections::BTreeMap;
@@ -327,6 +331,11 @@ fn render_workflow(spec: &MirrorSpec, slot: &SpecSlot) -> String {
     // and an archive spec renders exactly the bytes it rendered before.
     let is_env = spec.source.is_env();
     let is_pypi = matches!(spec.source, spec::Source::Pypi { .. });
+    // Only a libc-stamped `wheels:` key makes `prepare` write a `+libc.*` env entry.
+    let libc_wheels_keys = spec
+        .wheels
+        .as_ref()
+        .is_some_and(|w| w.filters.keys().any(|p| spec::libc_feature(p).is_some()));
 
     let matrix = build_matrix(spec);
     let matrix_entries = render_matrix_entries(&matrix);
@@ -354,7 +363,7 @@ fn render_workflow(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         "mirror",
     );
 
-    WORKFLOW_TEMPLATE
+    let workflow = WORKFLOW_TEMPLATE
         .replace("{OCX_MIRROR_VERSION}", VERSION)
         .replace("{OCX_MIRROR_REV}", git_sha_short())
         .replace("{SPEC_SOURCE}", &slot.source())
@@ -364,24 +373,38 @@ fn render_workflow(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         .replace("{SCHEDULE_BLOCK}", &schedule_block)
         .replace("{PLAN_ARTIFACT_PATH}", plan_artifact_path(is_pypi))
         .replace("{DERIVED_LOCKS_ARTIFACT}", &derived_locks_artifact(is_pypi))
-        .replace("{PREPARE_FLATTEN}", prepare_flatten_script(is_env))
+        .replace(
+            "{PREPARE_FLATTEN}",
+            &prepare_flatten_script(is_env, spec.sbom.is_some()),
+        )
         .replace("{TEST_MATRIX_ENTRIES}", &matrix_entries)
-        .replace("{TEST_TARGET_RESOLVE}", test_target_resolve_script(is_env))
+        .replace(
+            "{TEST_TARGET_RESOLVE}",
+            &test_target_resolve_script(is_env, libc_wheels_keys),
+        )
         .replace("{TEST_RUN_STEPS}", &test_run_steps)
+        .replace("{DISPATCH_INPUTS}", &render_dispatch_inputs(spec))
+        .replace("{DISCOVER_GUARD}", &mode_guard_alone(spec))
+        .replace("{IF_OPEN}", mode_guard_open(spec))
+        .replace("{IF_CLOSE}", &mode_guard_close(spec))
+        .replace("{BACKFILL_JOBS}", &render_backfill_jobs(spec, slot))
+        .replace("{SBOM_JOB}", &render_sbom_job(spec, slot))
+        .replace("{SBOM_NEEDS}", sbom_push_needs(spec))
+        .replace("{SBOM_DOWNLOAD}", &render_push_sbom_steps(spec))
+        .replace("{SBOM_DIR_FLAG}", sbom_push_flags(spec))
         // Substituted after `{TEST_RUN_STEPS}` — the placeholder lives inside the
         // container prelude that step just injected.
         .replace("{OCX_CLI_TAG}", OCX_CONTAINER_CLI_TAG)
         .replace("{OCX_CLI_VERSION}", ocx_cli_version())
         .replace("{TARGET_IDENTIFIER}", &target_identifier)
         .replace("{TARGET_REGISTRY}", &spec.target.registry)
-        .replace("{DISCOVER_PERMISSIONS}", render_discover_permissions(spec))
         .replace("{DISCOVER_AUTH_STEPS}", &render_discover_auth_steps(spec))
-        .replace("{PUSH_PERMISSIONS}", &render_push_permissions(spec))
         .replace("{REGISTRY_AUTH_STEPS}", &render_registry_auth_steps(spec))
         .replace("{SIGN_ENV}", &render_sign_env(spec))
         .replace("{WEBHOOK_SECRET_NAME}", webhook_secret_name)
         .replace("{DISCORD_USER_ID_ENV}", &discord_user_id_env)
-        .replace("{CONTAINER_SETUP_ENV}", &container_setup_env)
+        .replace("{CONTAINER_SETUP_ENV}", &container_setup_env);
+    SbomHardening::new(spec).apply(workflow)
 }
 
 /// Build the map of repo-root-relative path → file content for one spec.

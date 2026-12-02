@@ -32,6 +32,7 @@ pub mod python_push;
 // directories is this module's own shape.
 pub mod registry_copy;
 pub mod registry_sync;
+pub mod sbom;
 pub mod sign_backfill;
 pub mod target_registry;
 pub mod verify;

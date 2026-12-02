@@ -48,6 +48,7 @@ use crate::error::MirrorError;
 use crate::pipeline::ocx_cli::announce::{
     ANNOUNCE_TIMEOUT, TagSource, announce_credential_present, invoke_announce, missing_credential_hint,
 };
+use crate::pipeline::ocx_cli::sign::ocx_child_env;
 use crate::pipeline::ocx_cli::{forward_ocx_env, resolve_ocx_binary};
 use crate::spec;
 
@@ -213,6 +214,7 @@ async fn invoke_cascade_repair(
     let mut cmd = tokio::process::Command::new(ocx_binary);
     cmd.args(cascade_repair_args(identifier, dry_run, tags_file));
     forward_ocx_env(&mut cmd);
+    ocx_child_env(&mut cmd, None);
 
     cmd.status()
         .await
@@ -381,5 +383,22 @@ mod tests {
         assert!(parse_announce_tags("\n  \n").is_empty());
         assert_eq!(parse_announce_tags("3.29\n3\nlatest\n"), vec!["3.29", "3", "latest"]);
         assert_eq!(parse_announce_tags("3.29\n\n  latest  "), vec!["3.29", "latest"]);
+    }
+
+    /// The child spawned here signs nothing, so the runner's ambient signing secrets stay out.
+    #[cfg(unix)]
+    #[test]
+    fn cascade_repair_never_hands_the_ambient_signing_secrets_to_ocx() {
+        let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+        let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+        let _ = tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(invoke_cascade_repair(&script, "ghcr.io/ocx-sh/cmake", true, None));
+        assert_eq!(
+            ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+            Some("token=[] password=[]"),
+        );
     }
 }

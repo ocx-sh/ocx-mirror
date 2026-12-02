@@ -27,6 +27,7 @@ use ocx_util::string_ext::StringExt as _;
 
 use ocx_python::Pylock;
 
+use crate::ocx_cli::sign::ocx_child_env;
 use crate::ocx_cli::{forward_ocx_env, resolve_ocx_binary};
 use ocx_mirror_spec::LockOptions;
 
@@ -68,8 +69,9 @@ impl PullReport {
 pub async fn materialize_interpreter(interpreter_package: &str) -> Result<PathBuf, String> {
     let ocx_binary = resolve_ocx_binary()?;
     let mut cmd = tokio::process::Command::new(&ocx_binary);
-    cmd.args(["--format", "json", "package", "pull", interpreter_package]);
+    cmd.args(["--format", "json", "package", "pull", "--", interpreter_package]);
     forward_ocx_env(&mut cmd);
+    ocx_child_env(&mut cmd, None);
 
     // Same hang backstop the push legs get from `push_once`: a wedged pull
     // (stalled registry connection) must not park `pipeline plan` until the
@@ -1081,5 +1083,22 @@ hashes = { sha256 = "aaaa" }
 
         let err = result.unwrap_err();
         assert!(err.contains("timed out"), "got: {err}");
+    }
+
+    /// The interpreter pull signs nothing, so the runner's ambient signing secrets stay out of it.
+    #[tokio::test]
+    async fn the_interpreter_pull_never_hands_the_ambient_signing_secrets_to_ocx() {
+        let _lock = env_lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+        let _env = ocx_mirror_test_support::EnvRestore::set(&[("OCX_BINARY_PIN", Some(script.to_str().unwrap()))]);
+        let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+
+        let _ = materialize_interpreter("ocx.sh/python:3.14").await;
+
+        assert_eq!(
+            ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+            Some("token=[] password=[]"),
+        );
     }
 }

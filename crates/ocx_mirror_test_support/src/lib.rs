@@ -134,6 +134,37 @@ pub fn push_attempts(dir: &std::path::Path) -> u32 {
         .unwrap_or(0)
 }
 
+/// A stand-in `ocx` that records the two signing secrets it was handed and
+/// exits 0 with an empty JSON object. Read the record back with
+/// [`observed_signing_secrets`].
+#[cfg(unix)]
+pub fn fake_ocx_recording_secrets(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("recording-ocx");
+    let body = format!(
+        "#!/bin/sh\nprintf 'token=[%s] password=[%s]' \"$OCX_IDENTITY_TOKEN\" \"$OCX_KEY_PASSWORD\" > '{}'\necho '{{}}'\n",
+        dir.join("observed-secrets").display()
+    );
+    std::fs::write(&script, body).expect("write the recording ocx script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("make the script executable");
+    script
+}
+
+/// What [`fake_ocx_recording_secrets`] saw; `None` when it never ran.
+#[cfg(unix)]
+pub fn observed_signing_secrets(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("observed-secrets")).ok()
+}
+
+/// Plant a runner-ambient value for both signing secrets until the guard drops.
+/// Take [`ocx_env_lock`] first.
+pub fn plant_ambient_signing_secrets() -> EnvRestore {
+    EnvRestore::set(&[
+        ("OCX_IDENTITY_TOKEN", Some("ambient-runner-token")),
+        ("OCX_KEY_PASSWORD", Some("ambient-runner-password")),
+    ])
+}
+
 /// Install the rustls crypto provider the mirror's reqwest clients need.
 ///
 /// Tests run without `main()`, and reqwest builds its TLS stack lazily on

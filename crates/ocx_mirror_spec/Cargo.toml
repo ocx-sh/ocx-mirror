@@ -25,6 +25,7 @@ ocx_mirror_source.workspace = true
 ocx_oci.workspace = true
 ocx_package.workspace = true
 ocx_python.workspace = true
+ocx_trust.workspace = true
 ocx_util.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

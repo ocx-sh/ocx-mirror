@@ -1,0 +1,17 @@
+# `resign.publisher` that `ocx_trust::parse_publishers` does not classify usable.
+# expect: resign.publisher: not a usable publishers entry
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+resign:
+  sign:
+    key: env://MIRROR_SIGNING_KEY
+  publisher:
+    kind: keyless
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_signature: enforce

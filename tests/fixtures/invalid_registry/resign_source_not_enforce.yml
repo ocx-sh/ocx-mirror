@@ -1,0 +1,19 @@
+# Re-signing trusts upstream roots, which only a verified upstream index authenticates.
+# expect: `resign:` needs `enforce` on every source
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+resign:
+  sign:
+    key: env://MIRROR_SIGNING_KEY
+  publisher:
+    kind: keyless
+    oidc_issuer: https://token.actions.githubusercontent.com
+    identity: ci@mirror.example
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_signature: warn

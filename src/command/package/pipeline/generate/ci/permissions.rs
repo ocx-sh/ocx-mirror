@@ -70,7 +70,7 @@ const ID_TOKEN_PERMISSION: &str = "      id-token: write\n";
 /// scope only ghcr.io's own push needs (every other registry authenticates
 /// with `OCX_MIRROR_REGISTRY_TOKEN`). See that constant for the per-step
 /// justification of the remaining four.
-const SIGNING_PUSH_PERMISSIONS: &str =
+pub const SIGNING_PUSH_PERMISSIONS: &str =
     "    permissions:\n      contents: read\n      actions: read\n      checks: write\n      pull-requests: write\n";
 
 /// `permissions:` block for a *non-GHCR* patch job that signs keylessly.
@@ -96,6 +96,23 @@ pub fn render_push_permissions(spec: &MirrorSpec) -> String {
         (false, false) => String::new(),
         (false, true) => format!("{SIGNING_PUSH_PERMISSIONS}{ID_TOKEN_PERMISSION}"),
     }
+}
+
+/// `permissions:` block for the backfill job.
+///
+/// `pipeline sign` talks to the registry and, for keyless signing, the OIDC
+/// endpoint; it calls no GitHub API, so none of the push job's `actions`,
+/// `checks` or `pull-requests` scopes are paid for. Always rendered, so a key
+/// signer on a non-GHCR registry does not inherit the repository default token.
+pub fn render_backfill_permissions(spec: &MirrorSpec) -> String {
+    let mut block = String::from("    permissions:\n      contents: read\n");
+    if spec.target.registry == GHCR_REGISTRY {
+        block.push_str("      packages: write\n");
+    }
+    if signs_keyless(spec) {
+        block.push_str(ID_TOKEN_PERMISSION);
+    }
+    block
 }
 
 /// `permissions:` block for the patch job.
@@ -281,6 +298,17 @@ pub fn ghcr_owner_warning(spec: &MirrorSpec, publishing_repo: Option<&str>) -> O
 /// repository — repurposing them for GHCR would break all of them — so the
 /// GHCR path never reads them.
 pub fn render_registry_auth_steps(spec: &MirrorSpec) -> String {
+    registry_auth_steps(spec, false)
+}
+
+/// [`render_registry_auth_steps`] for a job whose scripts take no `${{ }}`: the
+/// login step reads its user and token from `env:`.
+pub fn render_registry_auth_steps_via_env(spec: &MirrorSpec) -> String {
+    registry_auth_steps(spec, true)
+}
+
+fn registry_auth_steps(spec: &MirrorSpec, via_env: bool) -> String {
+    let login = |user: &str, token: &str| docker_login_tail(via_env, &spec.target.registry, user, token);
     if spec.target.registry == GHCR_REGISTRY {
         return format!(
             r#"      # ghcr.io authenticates with this run's own GITHUB_TOKEN, which is
@@ -293,14 +321,10 @@ pub fn render_registry_auth_steps(spec: &MirrorSpec) -> String {
       # docker login so ocx picks the credential up via its native-credential
       # fallback (`get_docker_auth` in crates/ocx_oci/src/auth.rs).
       - name: Login to {ghcr}
-        run: |
-          echo "${{{{ secrets.GITHUB_TOKEN }}}}" \
-            | docker login {ghcr} \
-                -u "${{{{ github.actor }}}}" \
-                --password-stdin
-"#,
+{login}"#,
             ghcr = GHCR_REGISTRY,
             other = "ocx.sh",
+            login = login("${{ github.actor }}", "${{ secrets.GITHUB_TOKEN }}"),
         );
     }
 
@@ -325,12 +349,29 @@ pub fn render_registry_auth_steps(spec: &MirrorSpec) -> String {
       # docker fallback inside ocx, so do NOT also export those vars here.
       - name: Login to {registry}
         if: ${{{{ steps.creds.outputs.have == 'true' }}}}
-        run: |
-          echo "${{{{ secrets.OCX_MIRROR_REGISTRY_TOKEN }}}}" \
-            | docker login {registry} \
-                -u "${{{{ secrets.OCX_MIRROR_REGISTRY_USER }}}}" \
-                --password-stdin
-"#,
+{login}"#,
         registry = spec.target.registry,
+        login = login(
+            "${{ secrets.OCX_MIRROR_REGISTRY_USER }}",
+            "${{ secrets.OCX_MIRROR_REGISTRY_TOKEN }}"
+        ),
+    )
+}
+
+/// The `env:` (when `via_env`) and `run:` lines of a `docker login` step. The
+/// default keeps the expressions inline, byte for byte what every existing
+/// workflow carries.
+fn docker_login_tail(via_env: bool, registry: &str, user: &str, token: &str) -> String {
+    let (env, user, token) = if via_env {
+        (
+            format!("        env:\n          REGISTRY_USER: {user}\n          REGISTRY_TOKEN: {token}\n"),
+            "${REGISTRY_USER}",
+            "${REGISTRY_TOKEN}",
+        )
+    } else {
+        (String::new(), user, token)
+    };
+    format!(
+        "{env}        run: |\n          echo \"{token}\" \\\n            | docker login {registry} \\\n                -u \"{user}\" \\\n                --password-stdin\n"
     )
 }

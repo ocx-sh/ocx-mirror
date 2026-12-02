@@ -1,3 +1,5 @@
+<!-- doc_type: reference -->
+
 # Environment Reference
 
 Environment variables read by `ocx-mirror` and the secrets consumed by the [GitHub Actions][github-actions-docs] workflows that [`pipeline generate ci`][cli-generate-ci] renders. None of these are read by the `ocx` binary itself; for OCX's own variables see the [OCX environment reference][ocx-env].
@@ -127,6 +129,25 @@ Release listing was the one leg this did not cover until v0.7.0: `github_release
 
 **Scope:** every command.
 
+### `OCX_MIRROR_SBOM_*` {#sbom-variables}
+
+Six variables the mirror sets on the [`sbom.command`][spec-sbom-command] child, one set per (version, platform). The mirror never reads them. A command reads them to learn what to scan and where to write.
+
+| Variable | Value |
+|----------|-------|
+| `OCX_MIRROR_SBOM_CONTENT` | Absolute path of the extracted package content. Read it, never write it |
+| `OCX_MIRROR_SBOM_OUTPUT` | Absolute path the command writes one CycloneDX JSON document to. The parent directory exists and the file does not. The mirror publishes the document to its final location only after it validates, so a failed run leaves nothing there. Anything else the command writes beside it is discarded with that private directory. Stdout is not read: it appears on the mirror's own stderr |
+| `OCX_MIRROR_SBOM_PACKAGE` | Target repository, for example `ghcr.io/ocx-sh/e2e-mirror/tool` |
+| `OCX_MIRROR_SBOM_VERSION` | The version being mirrored |
+| `OCX_MIRROR_SBOM_PLATFORM` | The platform in canonical grammar, for example `linux/amd64` |
+| `OCX_MIRROR_SBOM_LOCK` | PyPI sources only: absolute path of the resolved `pylock.toml`. Unset otherwise |
+
+The child's environment is cleared. `PATH`, `TMPDIR`, `LANG`, `LC_ALL` and `OCX_HOME` pass through when set. `HOME` and the `XDG_*` directories point at fresh directories created for that command. No registry token, `OCX_AUTH_<slug>_*` variable or `GITHUB_TOKEN` reaches the command, because the generated `sbom` job holds none.
+
+A local `package sync` runs the command in-process with the same filter. The filter is not a sandbox. A process of the same user can still read the sync host's environment and home directory. The command runs with the operator's own trust.
+
+**Scope:** `pipeline sbom`, the backfill SBOM job of a generated workflow, and `package sync`.
+
 ### Forwarded `OCX_*` variables {#ocx-forwarding}
 
 `ocx-mirror` spawns the `ocx` binary for bundling (`ocx package create`), publishing (`ocx package push --cascade`) and catalog metadata (`ocx package description push`). The child binary is resolved in **two** rungs (`ocx_mirror_pipeline::ocx_cli`, `resolve_ocx_binary`): `OCX_BINARY_PIN` if it is set and non-empty — `ocx` sets it itself when the mirror runs under `ocx exec` — otherwise `ocx` on `PATH`. There is deliberately no co-located lookup, so in a generated workflow, where the mirror is invoked directly rather than through `ocx exec`, the child `ocx` is whichever one the project toolchain put on `PATH`.
@@ -224,3 +245,4 @@ Conventional name for the secret holding the Discord webhook URL. `mirror.yml`'s
 [spec-announce-gitlab]: ./mirror-yml.md#announce-gitlab
 [spec-push-retry]: ./mirror-yml.md#concurrency-push-retry
 [spec-sign]: ./mirror-yml.md#sign
+[spec-sbom-command]: ./mirror-yml.md#sbom-command

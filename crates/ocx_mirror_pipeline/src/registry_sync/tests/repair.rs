@@ -250,3 +250,89 @@ async fn a_repair_that_fails_for_any_other_reason_still_aborts_the_run() {
         "a repair failure aborts the run as IndexWriteError (74), got {error:?}"
     );
 }
+
+/// A served tree that holds a signed index is not repaired: the signature
+/// covers the catalog the repair would rewrite, so the run refuses with exit 78
+/// before any source is touched — the unsigned source listed first included.
+///
+/// The second half drops the signature file and runs the same fixture, so the
+/// refusal cannot pass because the tree had nothing to repair.
+#[tokio::test]
+async fn a_repair_over_a_signed_served_index_refuses_before_any_write() {
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let (store, output) = store_at(directory.path()).await;
+    seed_drifted_source(&store, AS_NAME).await;
+    seed_drifted_source(&store, "signed.example").await;
+    let signature = store
+        .source_catalog_path("signed.example")
+        .with_file_name("index.json.sigstore.json");
+    std::fs::write(&signature, b"signature").expect("place the signature");
+    let spec = spec_with_sources(&output, &[AS_NAME, "signed.example"]);
+    let before = tree_snapshot(&output);
+
+    let error = repair_catalogs(&spec, &repair_options(false), &store)
+        .await
+        .expect_err("a signed served index is not repaired");
+    assert!(matches!(error, MirrorError::RepairSignedIndex(_)), "{error:?}");
+    assert_eq!(error.kind_exit_code(), ocx_exit::ExitCode::ConfigError);
+    assert!(
+        error
+            .to_string()
+            .contains("run a sync with 'unsigned_index: true' to drop the signature, then --repair-catalog, then sign again with 'index_sign:'"),
+        "the message names the order that works: {error}"
+    );
+    assert_eq!(tree_snapshot(&output), before, "nothing is written, for any source");
+
+    std::fs::remove_file(&signature).expect("drop the signature");
+    repair_catalogs(&spec, &repair_options(false), &store)
+        .await
+        .expect("the same tree without a signature repairs");
+    assert!(!catalog_packages(&store, AS_NAME).contains_key("ns/ghost"));
+}
+
+/// `--repair-catalog` over a verbatim source is refused with 78 naming the mode,
+/// before any source is touched; the same fixture without the key repairs.
+#[tokio::test]
+async fn a_repair_over_a_verbatim_source_refuses_before_any_write() {
+    let directory = tempfile::TempDir::new().expect("temp dir");
+    let (store, output) = store_at(directory.path()).await;
+    seed_drifted_source(&store, AS_NAME).await;
+    seed_drifted_source(&store, "verbatim.example").await;
+    let verbatim = |copy: &str| {
+        let document = format!(
+            r#"
+target:
+  registry: localhost:5002
+  repository: mirror
+output: {}
+destination: "{{registry}}/{{namespace}}/{{package}}"
+sources:
+  - registry: localhost:5000
+    index: http://localhost:8080
+    as: {AS_NAME}
+  - registry: localhost:5001
+    index: http://localhost:8081
+    as: verbatim.example
+{copy}"#,
+            output.display()
+        );
+        serde_yaml_ng::from_str::<RegistrySpec>(&document).expect("the test spec parses")
+    };
+    let before = tree_snapshot(&output);
+
+    let error = repair_catalogs(&verbatim("    index_copy: verbatim\n"), &repair_options(false), &store)
+        .await
+        .expect_err("a verbatim source's catalog is not repaired");
+    assert!(matches!(error, MirrorError::RepairSignedIndex(_)), "{error:?}");
+    assert_eq!(error.kind_exit_code(), ocx_exit::ExitCode::ConfigError);
+    assert!(
+        error.to_string().contains("verbatim.example") && error.to_string().contains("index_copy: verbatim"),
+        "the message names the source and the mode: {error}"
+    );
+    assert_eq!(tree_snapshot(&output), before, "nothing is written, for any source");
+
+    repair_catalogs(&verbatim(""), &repair_options(false), &store)
+        .await
+        .expect("the same spec without the key repairs");
+    assert!(!catalog_packages(&store, AS_NAME).contains_key("ns/ghost"));
+}

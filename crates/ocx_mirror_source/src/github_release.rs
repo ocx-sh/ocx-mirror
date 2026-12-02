@@ -321,6 +321,8 @@ fn parse_release(tag_pattern: &Regex, release: &octocrab::models::repos::Release
         assets,
         asset_digests,
         is_prerelease: release.prerelease,
+        sboms: HashMap::new(),
+        sbom_default: None,
     })
 }
 

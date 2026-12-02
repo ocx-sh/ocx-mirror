@@ -35,7 +35,9 @@ fn signed_package(
         name: name.to_string(),
         outcome,
         detail: detail.map(str::to_string),
+        tags_skipped: 0,
         signatures,
+        resign: Default::default(),
     }
 }
 
@@ -44,6 +46,7 @@ fn source(as_name: &str, short_circuited: bool, packages: Vec<PackageReport>) ->
         as_name: as_name.to_string(),
         short_circuited,
         packages,
+        index: Default::default(),
     }
 }
 
@@ -67,8 +70,10 @@ fn all_success_report() -> RegistrySyncReport {
             copied: 2,
             skipped: 0,
             failed: 0,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -92,8 +97,10 @@ fn all_failure_report() -> RegistrySyncReport {
             copied: 0,
             skipped: 0,
             failed: 2,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -125,8 +132,10 @@ fn mixed_report() -> RegistrySyncReport {
             copied: 1,
             skipped: 1,
             failed: 1,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -142,6 +151,7 @@ fn fully_short_circuited_report() -> RegistrySyncReport {
         sources: vec![source("ocx.sh", true, Vec::new()), source("ghcr.io", true, Vec::new())],
         counters: RunCounters::default(),
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -162,8 +172,10 @@ fn skipped_only_report() -> RegistrySyncReport {
             copied: 0,
             skipped: 2,
             failed: 0,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -346,8 +358,10 @@ fn json_rendering_carries_the_signature_counters_flat_and_at_zero() {
             copied: 2,
             skipped: 0,
             failed: 0,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     };
 
     let packages = rendered_json(&report)["sources"][0]["packages"].clone();
@@ -488,4 +502,254 @@ fn the_json_arm_reports_a_serialization_failure_instead_of_dropping_it() {
         !source.contains("if let Ok(json) = serde_json::to_string_pretty"),
         "the `if let Ok` form has no Err arm at all, which is the swallow this guard exists to catch"
     );
+}
+
+// ── The index and re-signing fields ───────────────────────────────────
+
+fn report_with(source: SourceReport) -> RegistrySyncReport {
+    RegistrySyncReport {
+        sources: vec![source],
+        counters: RunCounters::default(),
+        estimated_bytes: None,
+        first_package_error: None,
+    }
+}
+
+#[test]
+fn a_run_that_sets_none_of_the_index_fields_serializes_as_it_always_did() {
+    let value = rendered_json(&report_with(source(
+        "up",
+        false,
+        vec![package("ns/pkg", PackageOutcome::Copied, None)],
+    )));
+    let source = value["sources"][0].as_object().expect("a source object");
+    for key in ["upstream_index", "served_index", "failure", "failure_detail"] {
+        assert!(!source.contains_key(key), "{key} must be absent: {source:?}");
+    }
+    let package = value["sources"][0]["packages"][0]
+        .as_object()
+        .expect("a package object");
+    for key in ["resigned", "failure"] {
+        assert!(!package.contains_key(key), "{key} must be absent: {package:?}");
+    }
+}
+
+#[test]
+fn the_source_fields_use_the_plans_names() {
+    let mut refused = source("up", false, Vec::new());
+    refused.index = SourceIndexReport {
+        upstream_index: Some(UpstreamIndexReport::Refuted(ReportedFailure {
+            code: 77,
+            slug: "index_signer_not_listed",
+        })),
+        served_index: Some(ServedIndexReport::Refused),
+        failure: Some(ReportedFailure {
+            code: 78,
+            slug: "named_break",
+        }),
+        failure_detail: Some("source 'up' serves a signed index".into()),
+        served_index_adoption: None,
+    };
+    let value = rendered_json(&report_with(refused));
+    let source = &value["sources"][0];
+    assert_eq!(
+        source["upstream_index"],
+        serde_json::json!({"refuted": {"code": 77, "slug": "index_signer_not_listed"}})
+    );
+    assert_eq!(source["served_index"], "refused");
+    assert_eq!(
+        source["failure"],
+        serde_json::json!({"code": 78, "slug": "named_break"})
+    );
+}
+
+#[test]
+fn every_upstream_index_and_served_index_state_has_its_plan_spelling() {
+    let upstream = [
+        (UpstreamIndexReport::Verified, "verified"),
+        (UpstreamIndexReport::Unsigned, "unsigned"),
+        (UpstreamIndexReport::UncheckedPresent, "unchecked_present"),
+        (UpstreamIndexReport::UncheckedAbsent, "unchecked_absent"),
+        (UpstreamIndexReport::Unreachable, "unreachable"),
+    ];
+    for (state, spelling) in upstream {
+        assert_eq!(serde_json::to_value(state).expect("serializes"), spelling);
+    }
+    let served = [
+        (ServedIndexReport::Verbatim, "verbatim"),
+        (ServedIndexReport::MirrorSigned, "mirror_signed"),
+        (ServedIndexReport::DerivedUnsigned, "derived_unsigned"),
+        (ServedIndexReport::Refused, "refused"),
+        (ServedIndexReport::Unchanged, "unchanged"),
+    ];
+    for (state, spelling) in served {
+        assert_eq!(serde_json::to_value(state).expect("serializes"), spelling);
+        assert_eq!(state.label(), spelling, "the plain table and JSON agree");
+    }
+}
+
+#[test]
+fn a_refuted_upstream_index_serializes_with_its_code_and_slug() {
+    let refuted = UpstreamIndexReport::Refuted(ReportedFailure {
+        code: 77,
+        slug: "index_signer_not_listed",
+    });
+    assert_eq!(
+        serde_json::to_value(refuted).expect("serializes"),
+        serde_json::json!({"refuted": {"code": 77, "slug": "index_signer_not_listed"}})
+    );
+    assert_eq!(refuted.label(), "refuted");
+}
+
+#[test]
+fn the_served_index_maps_to_its_report_state() {
+    use super::super::index_check::Refutation;
+    use super::super::served_index::Refusal;
+    let table = [
+        (ServedIndex::MirrorSigned, ServedIndexReport::MirrorSigned),
+        (ServedIndex::Verbatim, ServedIndexReport::Verbatim),
+        (ServedIndex::VerbatimIncomplete, ServedIndexReport::Unchanged),
+        (ServedIndex::DerivedUnsigned, ServedIndexReport::DerivedUnsigned),
+        (
+            ServedIndex::DerivedUnsignedUnreachable,
+            ServedIndexReport::DerivedUnsigned,
+        ),
+        (ServedIndex::Refused(Refusal::NamedBreak), ServedIndexReport::Refused),
+        (
+            ServedIndex::Refused(Refusal::Refuted(Refutation::SignerNotListed)),
+            ServedIndexReport::Refused,
+        ),
+    ];
+    for (served, report) in table {
+        assert_eq!(ServedIndexReport::from(&served), report, "{served:?}");
+    }
+}
+
+#[test]
+fn a_package_reports_resigned_and_its_own_failure_flat() {
+    let mut row = package(
+        "ns/pkg",
+        PackageOutcome::Failed,
+        Some("no publishers declared upstream"),
+    );
+    row.resign = ResignReport {
+        resigned: true,
+        failure: Some(ReportedFailure {
+            code: 77,
+            slug: "no_upstream_publishers",
+        }),
+    };
+    let value = rendered_json(&report_with(source("up", false, vec![row])));
+    let package = &value["sources"][0]["packages"][0];
+    assert_eq!(package["resigned"], true);
+    assert_eq!(
+        package["failure"],
+        serde_json::json!({"code": 77, "slug": "no_upstream_publishers"})
+    );
+    // The signature counters stay flat beside them.
+    assert_eq!(package["referrers_copied"], 0);
+}
+
+#[test]
+fn a_source_failure_without_a_failed_package_still_fails_the_run() {
+    let mut failed = source("up", false, Vec::new());
+    failed.index.failure = Some(ReportedFailure {
+        code: 78,
+        slug: "named_break",
+    });
+    assert!(report_with(failed).has_failures());
+    assert!(!report_with(source("up", false, Vec::new())).has_failures());
+}
+
+#[test]
+fn a_reported_failure_takes_its_code_and_slug_from_the_error() {
+    let error = ocx_mirror_error::MirrorError::NamedBreak("x".into());
+    assert_eq!(
+        ReportedFailure::of(&error),
+        Some(ReportedFailure {
+            code: 78,
+            slug: "named_break"
+        })
+    );
+    assert_eq!(
+        ReportedFailure::of(&ocx_mirror_error::MirrorError::SourceError("x".into())),
+        None
+    );
+}
+
+#[test]
+fn the_adoption_outcome_serializes_with_its_digest_and_omits_it_when_nothing_is_served() {
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let cases = [
+        (AdoptionOutcome::Adopted, Some(digest), "adopted"),
+        (AdoptionOutcome::WouldAdopt, Some(digest), "would_adopt"),
+        (AdoptionOutcome::AlreadyRecognized, Some(digest), "already_recognized"),
+        (AdoptionOutcome::NotNamed, Some(digest), "not_named"),
+        (AdoptionOutcome::NothingServed, None, "nothing_served"),
+    ];
+    for (outcome, digest, label) in cases {
+        let mut adopted = source("up", false, Vec::new());
+        adopted.index.served_index_adoption = Some(ServedIndexAdoption {
+            outcome,
+            digest: digest.map(str::to_owned),
+        });
+        let report = report_with(adopted);
+        let value = rendered_json(&report);
+        let mut expected = serde_json::json!({ "outcome": label });
+        if let Some(digest) = digest {
+            expected["digest"] = serde_json::json!(digest);
+        }
+        assert_eq!(value["sources"][0]["served_index_adoption"], expected);
+        assert!(
+            value["sources"][0].get("served_index").is_none(),
+            "the act decides no served mode"
+        );
+        assert_renders_without_panicking(&report);
+    }
+}
+
+// ── Excluded packages and skipped tags ──────────────────────────────────────
+
+#[test]
+fn the_summary_line_names_exclusions_only_when_there_are_some() {
+    let mut report = mixed_report();
+    assert_eq!(report.summary_line(), "3 total, 1 copied, 1 skipped, 1 failed");
+    report.counters.excluded = 2;
+    assert_eq!(
+        report.summary_line(),
+        "3 total, 1 copied, 1 skipped, 1 failed, 2 excluded"
+    );
+}
+
+#[test]
+fn excluded_counters_and_skipped_tags_serialize_only_when_non_zero() {
+    let json = rendered_json(&mixed_report());
+    assert!(json["counters"].get("excluded").is_none(), "{json}");
+    assert!(
+        json["sources"][0]["packages"][0].get("tags_skipped").is_none(),
+        "{json}"
+    );
+
+    let mut report = mixed_report();
+    report.counters.excluded = 1;
+    report.sources[0].packages[0].tags_skipped = 2;
+    report.sources[0].packages[0].outcome = PackageOutcome::Excluded;
+    let json = rendered_json(&report);
+    assert_eq!(json["counters"]["excluded"], 1);
+    assert_eq!(json["sources"][0]["packages"][0]["tags_skipped"], 2);
+    assert_eq!(json["sources"][0]["packages"][0]["outcome"], "excluded");
+}
+
+#[test]
+fn an_excluded_package_is_labelled_excluded_and_is_no_failure() {
+    assert_eq!(PackageOutcome::Excluded.label(), "excluded");
+    let mut report = mixed_report();
+    report.counters.failed = 0;
+    report.sources[0]
+        .packages
+        .retain(|package| package.outcome != PackageOutcome::Failed);
+    report.sources[0]
+        .packages
+        .push(package("a/x", PackageOutcome::Excluded, Some("why")));
+    assert!(!report.has_failures());
 }
