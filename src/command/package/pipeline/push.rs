@@ -18,6 +18,7 @@ use bundles::*;
 use gating::*;
 use verdict::*;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ocx_console::DataInterface;
@@ -31,13 +32,19 @@ use crate::pipeline::ocx_cli::announce::{
 };
 // The `#[path]` test modules reach this through the glob; production code
 // names the variable only through `missing_credential_hint`.
+use super::plan::{PlanAssetEntry, PlanReport};
 #[cfg(test)]
 use crate::pipeline::ocx_cli::announce::ENV_ANNOUNCE_TOKEN;
-use crate::pipeline::ocx_cli::push::{PushReport, build_push_args, push_with_retry};
+use crate::pipeline::ocx_cli::create::compiled_sidecar_path;
+use crate::pipeline::ocx_cli::push::{PushReport, append_sbom_args, build_push_args, push_with_retry};
 use crate::pipeline::ocx_cli::resolve_ocx_binary;
 use crate::pipeline::ocx_cli::sign::{ResolvedSign, resolve_sign_from_env, sweep_index_tags};
 use crate::pipeline::python_prepare::EnvManifest;
 use crate::pipeline::python_push;
+use crate::pipeline::sbom::attach::{
+    AttachRequest, SbomSource, StagedSbom, build_timestamp_of, dependencies_from_file, prepare_sbom, read_asset_sha256,
+};
+use crate::pipeline::sbom::minimal::MinimalAsset;
 use crate::run_summary::{
     AnnounceOutcome, LayerReuse, PlatformFailure, RunSummary, TestFailure, VersionStatus, VersionSummary,
 };
@@ -69,6 +76,20 @@ pub struct Push {
     /// Path to write the `run-summary.json` output file.
     #[arg(long, required = true)]
     pub write_summary: PathBuf,
+
+    /// Directory of the `sbom` job's documents, one CycloneDX file per
+    /// version and platform (`<DIR>/<version>/<os>-<arch>.cdx.json`).
+    ///
+    /// Read only for a spec with `sbom.command`, as untrusted input: one path
+    /// per pushed platform, never a symlink or a non-regular file, at most
+    /// 15 MiB, CycloneDX only. A missing file fails that platform with exit 65.
+    #[arg(long, value_name = "DIR")]
+    pub sbom_dir: Option<PathBuf>,
+
+    /// Path to the `plan.json` the run resolved, naming each platform's upstream
+    /// SBOM and downloaded asset. Required for a spec with `sbom:`.
+    #[arg(long, value_name = "FILE")]
+    pub plan: Option<PathBuf>,
 }
 
 /// Per-`(V, P)` go/no-go decision after evaluating JUNIT files.
@@ -102,6 +123,19 @@ impl Push {
         if spec.source.is_env() {
             return self.execute_pylock_push(&spec, sign.as_ref()).await;
         }
+
+        // The plan names each platform's upstream SBOM and asset; without it a
+        // spec with `sbom:` would silently fall back to the minimal generator
+        // for a version that has an upstream document.
+        let plan = match (&self.plan, spec.sbom.is_some()) {
+            (Some(path), true) => Some(read_plan(path).await?),
+            (None, true) => {
+                return Err(MirrorError::SpecUsageError(
+                    "the spec has sbom:, so push needs --plan plan.json to find each platform's upstream SBOM".into(),
+                ));
+            }
+            _ => None,
+        };
 
         // GHA workflow stamps the push job's html_url here so the Discord
         // embed can link push-tier successes + failures back to push logs.
@@ -208,6 +242,7 @@ impl Push {
                                 reason: "missing_bundle".to_string(),
                                 failed_tests: vec![],
                                 job_url: push_job_url.clone(),
+                                exit_code: None,
                             });
                         }
                     }
@@ -219,6 +254,14 @@ impl Push {
             let mut cascade_tags: Vec<String> = Vec::new();
             let mut all_skipped_existing = platforms_failed.is_empty();
             let target_ref = format!("{}:{}", spec.target.reference(), version);
+            let mut sbom_sources = BTreeMap::new();
+            let sbom_context = SbomContext {
+                spec: &spec,
+                sign: sign.as_ref(),
+                sbom_dir: self.sbom_dir.as_deref(),
+                plan: plan.as_ref(),
+                annotations: &annotations,
+            };
 
             for (platform_str, bundle_path) in &ready {
                 // EVERY push of a whole version cascades. A cascade push merges
@@ -232,14 +275,39 @@ impl Push {
                 // an earlier push in this loop.
                 let cascade = platforms_failed.is_empty();
 
+                // The SBOM exists before the push: a CycloneDX document rides
+                // `ocx package push --sbom`, which attests it before any tag is
+                // written, so a document that fails validation or attestation
+                // publishes nothing. An SPDX one is attested after the push.
+                let request = sbom_context
+                    .request(&target_ref, version, platform_str, bundle_path)
+                    .await;
+                let (request, staged) = match stage_sbom(request).await {
+                    Ok(staged) => staged,
+                    Err(error) => {
+                        all_skipped_existing = false;
+                        record_sbom(
+                            Err(error),
+                            platform_str,
+                            &mut sbom_sources,
+                            &mut platforms_failed,
+                            &push_job_url,
+                        );
+                        continue;
+                    }
+                };
+
                 match invoke_push(
                     &spec,
-                    platform_str,
-                    &target_ref,
-                    bundle_path,
                     &annotations,
-                    cascade,
                     sign.as_ref(),
+                    PushJob {
+                        platform: platform_str,
+                        target_ref: &target_ref,
+                        bundle_path,
+                        cascade,
+                        sbom: staged.as_ref().and_then(StagedSbom::push_path),
+                    },
                 )
                 .await
                 {
@@ -251,6 +319,13 @@ impl Push {
                             all_skipped_existing = false;
                             platforms_pushed.push(platform_str.clone());
                             cascade_tags.extend(report.cascade_tags_written);
+                            record_sbom(
+                                finish_sbom(staged, &request).await,
+                                platform_str,
+                                &mut sbom_sources,
+                                &mut platforms_failed,
+                                &push_job_url,
+                            );
                         }
                     }
                     Err(msg) => {
@@ -261,6 +336,7 @@ impl Push {
                             reason: "push_error".to_string(),
                             failed_tests: vec![],
                             job_url: push_job_url.clone(),
+                            exit_code: None,
                         });
                     }
                 }
@@ -322,6 +398,7 @@ impl Push {
                 platforms_excluded: collect_excluded_platforms(&spec, version),
                 // Archive/binary pushes have no shared-layer concept.
                 layer_reuse: LayerReuse::default(),
+                sbom_sources,
             });
         }
 
@@ -593,6 +670,7 @@ impl Push {
                             reason: "no_libc_compatible_test_leg".to_string(),
                             failed_tests: vec![],
                             job_url: push_job_url.clone(),
+                            exit_code: None,
                         },
                         test_failures: vec![TestFailure {
                             version: version.to_string(),
@@ -648,6 +726,7 @@ impl Push {
             let mut cascade_tags: Vec<String> = Vec::new();
             let mut all_skipped_existing = platforms_failed.is_empty();
             let mut layer_reuse = LayerReuse::default();
+            let mut sbom_sources = BTreeMap::new();
             let target_ref = format!("{}:{}", spec.target.reference(), version);
             // ocx cascade derives rolling tags by parsing the version as
             // X.Y.Z; a PEP 440 version ocx cannot parse (e.g. pycowsay's
@@ -675,6 +754,33 @@ impl Push {
                 )
                 .await;
 
+                // Same order as the archive leg: the SBOM before the push, so
+                // `--sbom` attests it ahead of any tag.
+                let request = python_push::env_sbom_request(
+                    spec.sbom.as_ref(),
+                    sign,
+                    self.sbom_dir.as_deref(),
+                    &target_ref,
+                    version,
+                    env_entry,
+                    &annotations,
+                )
+                .await;
+                let (request, staged) = match stage_sbom(request).await {
+                    Ok(staged) => staged,
+                    Err(error) => {
+                        all_skipped_existing = false;
+                        record_sbom(
+                            Err(error),
+                            platform_str,
+                            &mut sbom_sources,
+                            &mut platforms_failed,
+                            &push_job_url,
+                        );
+                        continue;
+                    }
+                };
+
                 let push_result = python_push::invoke_env_push(
                     spec,
                     platform_str,
@@ -684,6 +790,7 @@ impl Push {
                     &annotations,
                     cascade,
                     sign,
+                    staged.as_ref().and_then(StagedSbom::push_path),
                 )
                 .await;
 
@@ -700,6 +807,13 @@ impl Push {
                             platforms_pushed.push(platform_str.clone());
                             pushed_entries.push(env_entry);
                             cascade_tags.extend(report.cascade_tags_written);
+                            record_sbom(
+                                finish_sbom(staged, &request).await,
+                                platform_str,
+                                &mut sbom_sources,
+                                &mut platforms_failed,
+                                &push_job_url,
+                            );
                         }
                     }
                     Err(msg) => {
@@ -716,6 +830,7 @@ impl Push {
                             reason: "push_error".to_string(),
                             failed_tests: vec![],
                             job_url: push_job_url.clone(),
+                            exit_code: None,
                         });
                     }
                 }
@@ -781,6 +896,7 @@ impl Push {
                 test_failures: all_test_failures,
                 platforms_excluded: collect_excluded_platforms(spec, version),
                 layer_reuse,
+                sbom_sources,
             });
         }
 
@@ -791,6 +907,16 @@ impl Push {
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 // ── Backfill cascade repair ──────────────────────────────────────────────────
+
+/// One platform's push: where it goes and what rides along.
+struct PushJob<'a> {
+    platform: &'a str,
+    target_ref: &'a str,
+    bundle_path: &'a Path,
+    cascade: bool,
+    /// The staged CycloneDX document `ocx package push --sbom` attests.
+    sbom: Option<&'a Path>,
+}
 
 /// Invoke `ocx package push [--cascade] -p {platform} -i {target_ref} {bundle} --format json`
 /// as a subprocess and parse the JSON output, retrying transient failures up to
@@ -803,19 +929,26 @@ impl Push {
 /// on subprocess failure (caller records as `push_error` without aborting).
 async fn invoke_push(
     spec: &MirrorSpec,
-    platform: &str,
-    target_ref: &str,
-    bundle_path: &Path,
     annotations: &std::collections::BTreeMap<String, String>,
-    cascade: bool,
     sign: Option<&ResolvedSign>,
+    job: PushJob<'_>,
 ) -> Result<PushReport, String> {
+    let PushJob {
+        platform,
+        target_ref,
+        bundle_path,
+        cascade,
+        sbom,
+    } = job;
     let ocx_binary = resolve_ocx_binary()?;
 
     let bundle = bundle_path
         .to_str()
         .ok_or_else(|| format!("bundle path is not valid UTF-8: {}", bundle_path.display()))?;
-    let args = build_push_args(platform, target_ref, &[bundle], None, annotations, cascade, sign)?;
+    let mut args = build_push_args(platform, target_ref, &[bundle], None, annotations, cascade, sign)?;
+    if let Some(file) = sbom {
+        append_sbom_args(&mut args, file)?;
+    }
 
     push_with_retry(
         &ocx_binary,
@@ -827,6 +960,128 @@ async fn invoke_push(
         sign,
     )
     .await
+}
+
+/// Everything the archive leg needs to build one platform's [`AttachRequest`].
+struct SbomContext<'a> {
+    spec: &'a MirrorSpec,
+    sign: Option<&'a ResolvedSign>,
+    sbom_dir: Option<&'a Path>,
+    plan: Option<&'a PlanReport>,
+    annotations: &'a BTreeMap<String, String>,
+}
+
+impl SbomContext<'_> {
+    /// The request for one archive platform: the plan's upstream SBOM ref and
+    /// downloaded asset (its sha256 is the one `prepare` recorded beside the bundle, else
+    /// the plan's declared digest; with neither the asset is left out), and the
+    /// OCX dependencies the compiled sidecar pins by digest.
+    ///
+    /// A spec without `sbom:` gets the bare request and reads nothing.
+    async fn request<'r>(
+        &'r self,
+        target_ref: &'r str,
+        version: &'r str,
+        platform: &'r str,
+        bundle_path: &Path,
+    ) -> Result<AttachRequest<'r>, MirrorError> {
+        let mut request = AttachRequest::new(self.spec.sbom.as_ref(), self.sign, target_ref, version, platform);
+        if self.spec.sbom.is_none() {
+            return Ok(request);
+        }
+        request.sbom_dir = self.sbom_dir.map(Path::to_path_buf);
+        request.build_timestamp = build_timestamp_of(self.annotations);
+        request.dependencies = dependencies_from_file(&compiled_sidecar_path(bundle_path)).await?;
+        if let Some(asset) = self.plan.and_then(|plan| plan_asset(plan, version, platform)) {
+            request.sbom = asset.sbom.clone();
+            // The hash of the bytes `prepare` downloaded; the publisher's declared
+            // digest (which prepare already enforced) only when an older bundle
+            // recorded none.
+            let recorded = read_asset_sha256(bundle_path).await?;
+            let declared = asset
+                .digest
+                .as_deref()
+                .and_then(|digest| digest.strip_prefix("sha256:"))
+                .map(str::to_string);
+            if let Some(sha256) = recorded.or(declared) {
+                request.assets.push(MinimalAsset {
+                    url: asset.url.to_string(),
+                    sha256,
+                });
+            }
+        }
+        Ok(request)
+    }
+}
+
+/// The plan's resolved asset of one (version tag, platform).
+fn plan_asset<'a>(plan: &'a PlanReport, version: &str, platform: &str) -> Option<&'a PlanAssetEntry> {
+    plan.versions
+        .iter()
+        .filter(|entry| entry.version == version)
+        .flat_map(|entry| &entry.assets)
+        .find(|asset| asset.platform == platform)
+}
+
+async fn read_plan(path: &Path) -> Result<PlanReport, MirrorError> {
+    let content = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| MirrorError::PlanError(format!("failed to read plan file '{}': {e}", path.display())))?;
+    serde_json::from_str(&content)
+        .map_err(|e| MirrorError::PlanError(format!("failed to parse plan file '{}': {e}", path.display())))
+}
+
+/// Produce and validate the platform's SBOM before its push; the request comes
+/// back with the staged document so the push and the closing attestation see
+/// the same one. `None` for a spec without `sbom:`.
+async fn stage_sbom<'r>(
+    request: Result<AttachRequest<'r>, MirrorError>,
+) -> Result<(AttachRequest<'r>, Option<StagedSbom>), MirrorError> {
+    let request = request?;
+    let staged = prepare_sbom(&request).await?.map(StagedSbom::stage).transpose()?;
+    Ok((request, staged))
+}
+
+/// After a push that wrote the platform: the source attested, attesting an
+/// SPDX document now (a CycloneDX one rode the push).
+async fn finish_sbom(
+    staged: Option<StagedSbom>,
+    request: &AttachRequest<'_>,
+) -> Result<Option<SbomSource>, MirrorError> {
+    match staged {
+        Some(staged) => staged.finish_after_push(request).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Record the SBOM outcome of one pushed platform: its source on success, a
+/// failure row when the attach failed. The platform itself is already
+/// published, so the failure is how a missing SBOM stays visible. The row
+/// carries the error's own slug as its reason and its exit code (65 for every
+/// `Sbom*` error), so a bad SBOM is not read as a generic push failure.
+fn record_sbom(
+    outcome: Result<Option<SbomSource>, MirrorError>,
+    platform: &str,
+    sources: &mut BTreeMap<String, SbomSource>,
+    failed: &mut Vec<PlatformFailure>,
+    job_url: &Option<String>,
+) {
+    match outcome {
+        Ok(Some(source)) => {
+            sources.insert(platform.to_string(), source);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            log::error!("SBOM for {platform} not attested: {error}");
+            failed.push(PlatformFailure {
+                platform: platform.to_string(),
+                reason: error.slug().unwrap_or("sbom_error").to_string(),
+                failed_tests: vec![],
+                job_url: job_url.clone(),
+                exit_code: Some(error.kind_exit_code() as u8),
+            });
+        }
+    }
 }
 
 /// Derive the upstream project homepage from a mirror spec's `source:` block.

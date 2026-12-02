@@ -104,6 +104,20 @@ pub fn build_push_args(
     Ok(args)
 }
 
+/// Append `--sbom <file>`: `ocx package push` then attests the CycloneDX
+/// document before it writes any tag, so a failed attestation publishes
+/// nothing. CycloneDX only (`--sbom` always uses that predicate type), and
+/// only with a `--sign` tail, which names the signer.
+///
+/// Appended after the sign tail; clap takes flags after positionals.
+pub fn append_sbom_args(args: &mut Vec<String>, file: &Path) -> Result<(), String> {
+    let path = file
+        .to_str()
+        .ok_or_else(|| format!("sbom path is not valid UTF-8: {}", file.display()))?;
+    args.extend(["--sbom".to_string(), path.to_string()]);
+    Ok(())
+}
+
 /// How long one push attempt may run before it is killed.
 ///
 /// A backstop against a wedged child, not a throughput expectation. `ocx` bounds

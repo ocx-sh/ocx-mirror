@@ -31,6 +31,7 @@ allowed = [
     "ocx_package",
     "ocx_python",
     "ocx_sign",
+    "ocx_trust",
     "ocx_util",
 ]
 

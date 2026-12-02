@@ -199,6 +199,7 @@ fn packages_needing_copy(work: &[PackageWork], source: &RootReadResult, local: &
                 &source.root,
                 Some(local),
                 &catalog,
+                None,
             )
         })
         .map(|package| package.name.clone())
@@ -249,5 +250,44 @@ fn the_fallback_re_copies_a_tag_added_upstream() {
     assert_eq!(
         packages_needing_copy(&work, &grown, &read_result(&mirrored)),
         vec!["kitware/cmake"]
+    );
+}
+
+#[test]
+fn an_empty_signing_fingerprint_leaves_the_key_and_the_record_as_they_were() {
+    let selected = filtered(&["kitware/cmake"]);
+    let mirrored = local(&["kitware/cmake"]);
+    let key = short_circuit_key(DIGEST, "");
+    assert_eq!(key, DIGEST, "today's spec shape keys on the catalog digest alone");
+    assert_eq!(cache_record(&key, &mirrored), cache_record(DIGEST, &mirrored));
+    assert!(short_circuit(
+        &key,
+        Some(&recorded(DIGEST, &mirrored)),
+        &selected,
+        &mirrored
+    ));
+}
+
+#[test]
+fn a_signing_fingerprint_changes_the_key_so_an_old_record_no_longer_short_circuits() {
+    let selected = filtered(&["kitware/cmake"]);
+    let mirrored = local(&["kitware/cmake"]);
+    let old_record = recorded(DIGEST, &mirrored);
+    let key = short_circuit_key(DIGEST, "abc123");
+    assert_ne!(key, DIGEST);
+    assert!(
+        !short_circuit(&key, Some(&old_record), &selected, &mirrored),
+        "a record written before the fingerprint existed must not match it"
+    );
+    let new_record = cache_record(&key, &mirrored);
+    assert!(short_circuit(&key, Some(&new_record), &selected, &mirrored));
+    assert!(
+        !short_circuit(
+            &short_circuit_key(DIGEST, "def456"),
+            Some(&new_record),
+            &selected,
+            &mirrored
+        ),
+        "a different fingerprint is a different key"
     );
 }

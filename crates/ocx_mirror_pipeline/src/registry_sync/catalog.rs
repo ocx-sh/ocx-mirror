@@ -59,7 +59,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ocx_index::{CatalogDocument, IndexFormatConfig, IndexRoot, SUPPORTED_FORMAT_VERSION};
+use ocx_index::{CatalogDocument, IndexFormatConfig, IndexRoot, RootCheckFailure, SUPPORTED_FORMAT_VERSION};
+use ocx_mirror_spec::IndexSignature;
 use ocx_oci::ssrf::{
     DialRoute, DialScheme, GuardedResolver, ProxyRules, guard_destination, proxy_rules, split_host_port,
 };
@@ -340,6 +341,55 @@ pub async fn fetch_source_root(
     let root: IndexRoot = serde_json::from_slice(&bytes)
         .map_err(|error| MirrorError::SourceError(format!("source root for {name:?} is unparseable: {error}")))?;
     Ok((bytes, root))
+}
+
+/// What the root check reads for one fetched root.
+pub struct RootCheck<'a> {
+    /// The source catalog this run fetched.
+    pub catalog: &'a CatalogDocument,
+    /// The source's effective `index_signature`.
+    pub level: IndexSignature,
+    /// The catalog key of the package.
+    pub package: &'a str,
+    /// The root exactly as fetched.
+    pub root_bytes: &'a [u8],
+    /// [`super::served_index::is_today_shape`] of the spec and source: no
+    /// source-level or spec-level signing key is set.
+    pub today_shape: bool,
+}
+
+/// Apply ocx's own check ([`ocx_index::check_root_against_catalog`]) to a
+/// fetched root: its sha256 must equal the catalog entry, and a root the
+/// catalog does not list is refused.
+///
+/// A mismatch warns only for a spec in today's shape (`today_shape`), because
+/// today's sync does not fail on it; with any signing key set on the source or
+/// the spec, or under `enforce`, it fails the package. `resign` forces
+/// `enforce` on every source at load.
+///
+/// # Errors
+///
+/// [`MirrorError::RootCatalogMismatch`] (exit 65), one package's failure.
+pub fn check_fetched_root(check: &RootCheck<'_>) -> Result<(), MirrorError> {
+    let Err(failure) = ocx_index::check_root_against_catalog(check.catalog, check.package, Some(check.root_bytes))
+    else {
+        return Ok(());
+    };
+    let reason = match failure {
+        RootCheckFailure::RootDigestMismatch => "its sha256 is not the digest the catalog lists",
+        RootCheckFailure::PackageNotInCatalog => "the catalog does not list it",
+        RootCheckFailure::RootNotFound => "the source served no root for it",
+    };
+    let message = format!(
+        "the root of package {:?} does not match the source catalog: {reason}",
+        check.package
+    );
+    if check.level == IndexSignature::Enforce || !check.today_shape {
+        Err(MirrorError::RootCatalogMismatch(message))
+    } else {
+        tracing::warn!("{message}");
+        Ok(())
+    }
 }
 
 /// One README or logo object the source tree serves beside a root — the bytes

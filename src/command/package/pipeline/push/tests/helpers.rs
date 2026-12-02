@@ -137,6 +137,7 @@ fn determine_status_all_failed_is_failed() {
         reason: "test_failed".to_string(),
         failed_tests: vec![],
         job_url: None,
+        exit_code: None,
     }];
     let status = determine_status(&[], &failed, false, false);
     assert!(matches!(status, VersionStatus::Failed));
@@ -154,6 +155,7 @@ fn a_partial_version_reports_the_registry_truthfully() {
         reason: "test_failed".to_string(),
         failed_tests: vec![],
         job_url: None,
+        exit_code: None,
     }];
     let status = determine_status(&["linux/amd64".to_string()], &failed, false, true);
     assert!(matches!(status, VersionStatus::Partial));
@@ -167,6 +169,7 @@ fn a_partial_version_reports_the_registry_truthfully() {
         test_failures: vec![],
         platforms_excluded: vec![],
         layer_reuse: LayerReuse::default(),
+        sbom_sources: Default::default(),
     };
     assert_eq!(announce_tag_union(std::slice::from_ref(&summary)), vec!["3.7.0"]);
 }
@@ -240,4 +243,22 @@ fn evaluate_junit_returns_red_when_declared_test_missing() {
         }
         VpDecision::Green => panic!("Missing declared test must yield Red decision"),
     }
+}
+
+#[test]
+fn a_failed_sbom_attach_keeps_its_slug_and_exit_class() {
+    let mut sources = BTreeMap::new();
+    let mut failed = Vec::new();
+    record_sbom(
+        Err(MirrorError::SbomCommandFailed("no file".into())),
+        "linux/amd64",
+        &mut sources,
+        &mut failed,
+        &None,
+    );
+    assert!(sources.is_empty());
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].platform, "linux/amd64");
+    assert_eq!(failed[0].reason, "sbom_command_failed");
+    assert_eq!(failed[0].exit_code, Some(65));
 }

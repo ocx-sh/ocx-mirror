@@ -54,6 +54,7 @@ pub fn offline_task(spec_dir: &Path, bin_scan: BinScanMode, libc_lint: bool) -> 
             exclude: Vec::new(),
         },
         variant: None,
+        sbom: None,
     }
 }
 
@@ -73,6 +74,34 @@ pub async fn run_prepare(task: &MirrorTask, task_dir: &Path) -> Result<Metadata>
 /// is gone.
 #[cfg(unix)]
 pub async fn prepare_as_is(task: &MirrorTask, task_dir: &Path) -> Result<Metadata> {
+    prepare_full(task, task_dir).await.map(|prepared| prepared.metadata)
+}
+
+/// [`run_prepare`] keeping everything `prepare_task` returns.
+#[cfg(unix)]
+pub async fn run_prepare_full(task: &MirrorTask, task_dir: &Path) -> Result<PreparedBundle> {
+    tokio::fs::create_dir_all(task_dir).await.expect("create task dir");
+    let asset = task_dir.join(&task.asset_name);
+    if !asset.exists() {
+        staged_asset(&asset).await;
+    }
+    prepare_full(task, task_dir).await
+}
+
+/// [`prepare_as_is`] keeping everything `prepare_task` returns.
+#[cfg(unix)]
+pub async fn prepare_full(task: &MirrorTask, task_dir: &Path) -> Result<PreparedBundle> {
+    prepare_full_env(task, task_dir, &[]).await
+}
+
+/// [`prepare_full`] with extra variables set in the process environment for
+/// the run — what a planted credential in the parent looks like to a child.
+#[cfg(unix)]
+pub async fn prepare_full_env(
+    task: &MirrorTask,
+    task_dir: &Path,
+    extra: &[(&'static str, Option<&str>)],
+) -> Result<PreparedBundle> {
     // Reqwest builds its TLS stack lazily on first `Client::new` and panics
     // with "No provider set" if none is registered — even though the staged
     // asset means no request is ever made. Without this the test is green
@@ -86,11 +115,13 @@ pub async fn prepare_as_is(task: &MirrorTask, task_dir: &Path) -> Result<Metadat
     // place a prepare spawns anything, and no caller holds it already.
     let _lock = ocx_mirror_test_support::OCX_ENV_LOCK.lock().await;
     let script = fake_ocx_create(task_dir).display().to_string();
-    let _pin = ocx_mirror_test_support::EnvRestore::set(&[("OCX_BINARY_PIN", Some(script.as_str()))]);
+    let mut vars = vec![("OCX_BINARY_PIN", Some(script.as_str()))];
+    vars.extend_from_slice(extra);
+    let _pin = ocx_mirror_test_support::EnvRestore::set(&vars);
 
     let progress = ProgressManager::hidden();
     let spinner = progress.spinner("test".to_string());
-    let (_bundle, metadata) = prepare_task(
+    prepare_task(
         task,
         task_dir,
         &reqwest::Client::new(),
@@ -99,8 +130,7 @@ pub async fn prepare_as_is(task: &MirrorTask, task_dir: &Path) -> Result<Metadat
         &Semaphore::new(1),
         1,
     )
-    .await?;
-    Ok(metadata)
+    .await
 }
 
 /// A spec directory holding one metadata file that declares an

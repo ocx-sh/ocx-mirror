@@ -183,10 +183,11 @@ fn the_bare_key_string_form_matches_the_map_form() {
         key: Some(KeyConfig::Reference(Ref::Env("MIRROR_SIGNING_KEY".into()))),
     };
     let full = key_full(Ref::Env("MIRROR_SIGNING_KEY".into()), None, None);
+    let env = env_of(&[("MIRROR_SIGNING_KEY", "key-pem")]);
 
     assert_eq!(
-        sign_push_args(Some(&resolve_sign(&bare, &no_env, &no_files).expect("resolves"))),
-        sign_push_args(Some(&resolve_sign(&full, &no_env, &no_files).expect("resolves"))),
+        sign_push_args(Some(&resolve_sign(&bare, &env, &no_files).expect("resolves"))),
+        sign_push_args(Some(&resolve_sign(&full, &env, &no_files).expect("resolves"))),
     );
 }
 
@@ -216,6 +217,51 @@ fn an_unset_variable_names_the_field_and_the_variable() {
     // spec's syntax, and a scheduled run that keeps exiting 1 tells nobody
     // which.
     assert_eq!(error.kind_exit_code(), ExitCode::ConfigError);
+}
+
+/// A key reference naming an unset or empty variable fails at resolution, with
+/// the same class as an unset passphrase, rather than after the copy when the
+/// child first reads it.
+#[test]
+fn an_unset_or_empty_key_variable_fails_before_any_signing() {
+    let config = key_full(Ref::Env("NOPE_KEY".into()), None, None);
+
+    let error = resolve_sign(&config, &no_env, &no_files).expect_err("an unset key variable must fail the run");
+    let MirrorError::SignMaterialMissing { field, source } = &error else {
+        panic!("expected SignMaterialMissing, got {error:?}");
+    };
+    assert_eq!(field, "sign.key.ref");
+    assert!(source.contains("NOPE_KEY"), "got: {source}");
+    assert_eq!(error.kind_exit_code(), ExitCode::ConfigError);
+
+    let empty = env_of(&[("NOPE_KEY", "")]);
+    let error = resolve_sign(&config, &empty, &no_files).expect_err("an empty key variable must fail the run");
+    assert_eq!(error.kind_exit_code(), ExitCode::ConfigError);
+
+    let set = env_of(&[("NOPE_KEY", "-----BEGIN-----")]);
+    resolve_sign(&config, &set, &no_files).expect("a set key variable resolves");
+}
+
+/// The child environment removes the runner's own signing secrets, so a key
+/// reference naming one would resolve in preflight and fail after the copy.
+#[test]
+fn a_key_reference_naming_a_removed_child_variable_is_refused_in_preflight() {
+    for name in [ENV_IDENTITY_TOKEN, ENV_KEY_PASSWORD] {
+        let config = key_full(Ref::Env(name.into()), None, None);
+        let set = env_of(&[(name, "-----BEGIN-----")]);
+
+        let error =
+            resolve_sign(&config, &set, &no_files).expect_err("a variable the signer never receives must be refused");
+        let MirrorError::SignMaterialMissing { field, source } = &error else {
+            panic!("expected SignMaterialMissing, got {error:?}");
+        };
+        assert_eq!(field, "sign.key.ref");
+        assert!(
+            source.contains(name) && source.contains("not passed to the signer"),
+            "got: {source}"
+        );
+        assert_eq!(error.kind_exit_code(), ExitCode::ConfigError);
+    }
 }
 
 /// An unreadable `file://` names the path and the OS reason, and no value —
@@ -607,6 +653,49 @@ fn a_failing_sign_child_carries_its_exit_code() {
     assert_eq!(error.kind_exit_code(), ExitCode::TempFail);
 }
 
+/// A signing secret the runner holds but the spec did not resolve never reaches the package-sign
+/// child: the ambient value would otherwise sign as an identity the operator never named.
+#[cfg(unix)]
+#[test]
+fn an_ambient_signing_secret_the_spec_did_not_resolve_never_reaches_the_sign_child() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record = dir.path().join("observed");
+    let script = stub_ocx(
+        dir.path(),
+        &format!(
+            "printf 'token=[%s] password=[%s]' \"$OCX_IDENTITY_TOKEN\" \"$OCX_KEY_PASSWORD\" > '{}'",
+            record.display()
+        ),
+    );
+    // SAFETY: test-only env vars, serialized by `ocx_env_lock()`.
+    unsafe {
+        std::env::set_var("OCX_BINARY_PIN", &script);
+        std::env::set_var("OCX_IDENTITY_TOKEN", "ambient-runner-token");
+        std::env::set_var("OCX_KEY_PASSWORD", "ambient-runner-password");
+    }
+    let resolved = resolve_sign(
+        &key_full(Ref::Literal("cosign.key".into()), None, None),
+        &no_env,
+        &no_files,
+    )
+    .expect("resolves");
+    let result = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(invoke_sign_reference(&resolved, "ghcr.io/ocx-sh/shfmt:3.8.0", None));
+    // SAFETY: same lock, same variables.
+    unsafe {
+        std::env::remove_var("OCX_BINARY_PIN");
+        std::env::remove_var("OCX_IDENTITY_TOKEN");
+        std::env::remove_var("OCX_KEY_PASSWORD");
+    }
+    result.expect("the stub exits 0");
+    assert_eq!(
+        std::fs::read_to_string(&record).expect("the stub recorded what it saw"),
+        "token=[] password=[]"
+    );
+}
+
 /// A hung sign is killed, not orphaned.
 ///
 /// Same hazard the push leg has: tokio leaves a timed-out child running, so
@@ -705,5 +794,52 @@ fn the_sign_child_receives_the_token_in_its_environment_only() {
     assert!(
         argv.contains("-p linux/amd64"),
         "the platform did not reach argv: {seen}"
+    );
+}
+
+/// `None` — a child that signs nothing — still sheds the runner's ambient signing secrets.
+#[cfg(unix)]
+#[test]
+fn a_child_with_no_resolved_sign_never_inherits_the_ambient_signing_secrets() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+    let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+    let mut cmd = tokio::process::Command::new(&script);
+    ocx_child_env(&mut cmd, None);
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async { cmd.output().await })
+        .expect("the stub runs");
+    assert_eq!(
+        ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+        Some("token=[] password=[]"),
+        "a child that signs nothing must not inherit the runner's signing secrets",
+    );
+}
+
+/// A signing child receives exactly the value the spec resolved, never the ambient one.
+#[cfg(unix)]
+#[test]
+fn a_signing_child_receives_the_spec_resolved_secret() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+    let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+    let resolved = resolve_sign(
+        &keyless(None, None, Some(Ref::Env("CI_TOKEN".into()))),
+        &env_of(&[("CI_TOKEN", "spec-token")]),
+        &no_files,
+    )
+    .expect("resolves");
+    let mut cmd = tokio::process::Command::new(&script);
+    ocx_child_env(&mut cmd, Some(&resolved));
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async { cmd.output().await })
+        .expect("the stub runs");
+    assert_eq!(
+        ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+        Some("token=[spec-token] password=[]"),
     );
 }

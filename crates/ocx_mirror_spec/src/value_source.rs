@@ -171,9 +171,13 @@ impl ValueSource {
         let bytes = match self {
             Self::Literal(value) => return Ok(value.trim().to_string()),
             Self::Url(url) => fetch(url).await.map_err(|error| name_the_field(field, error))?,
-            Self::Generator(generator) => ocx_mirror_source::generator::run(generator, spec_dir)
-                .await
-                .map_err(|error| MirrorError::SourceError(format!("{field}: {error:#}")))?,
+            Self::Generator(generator) => ocx_mirror_source::generator::run(
+                generator,
+                spec_dir,
+                ocx_mirror_source::generator::GeneratorEnv::Inherit,
+            )
+            .await
+            .map_err(|error| MirrorError::SourceError(format!("{field}: {error:#}")))?,
             Self::File(path) => read_file(&spec_dir.join(path))
                 .await
                 .map_err(|error| name_the_field(field, error))?,

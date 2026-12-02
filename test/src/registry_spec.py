@@ -33,6 +33,12 @@ class SourceSpec:
     include: list[str] = dataclasses.field(default_factory=list)
     exclude: list[str] = dataclasses.field(default_factory=list)
     trusted_hosts: list[str] = dataclasses.field(default_factory=list)
+    # Subset and signing keys (None / absent = the key is not written, so the shipped default applies).
+    tags: list[str] | None = None
+    platforms: list[str] | None = None
+    index_signature: Literal["off", "warn", "enforce"] | None = None
+    index_publishers: list[dict] | None = None
+    index_copy: Literal["derived", "verbatim"] | None = None
 
     def to_dict(self) -> dict[str, object]:
         document: dict[str, object] = {"registry": self.registry, "index": self.index}
@@ -44,6 +50,15 @@ class SourceSpec:
             document["exclude"] = self.exclude
         if self.trusted_hosts:
             document["trusted_hosts"] = self.trusted_hosts
+        for key in (
+            "tags",
+            "platforms",
+            "index_signature",
+            "index_publishers",
+            "index_copy",
+        ):
+            if (value := getattr(self, key)) is not None:
+                document[key] = value
         return document
 
 
@@ -58,6 +73,10 @@ def write_registry_spec(
     rewrite_pointers: bool = True,
     on_error: OnError = "continue",
     kind: str | None = "registry",
+    resign: dict[str, object] | None = None,
+    index_sign: dict[str, object] | None = None,
+    index_expires_in_days: int | None = None,
+    unsigned_index: bool = False,
     extra: dict[str, object] | None = None,
 ) -> None:
     """Writes a `registry.yml` (`RegistrySpec`) document to `path`.
@@ -89,6 +108,16 @@ def write_registry_spec(
         document["rewrite_pointers"] = True
     if kind is not None:
         document["kind"] = kind
+    # Signing keys of the registry spec: written only when given.
+    for key, value in (
+        ("resign", resign),
+        ("index_sign", index_sign),
+        ("index_expires_in_days", index_expires_in_days),
+    ):
+        if value is not None:
+            document[key] = value
+    if unsigned_index:
+        document["unsigned_index"] = True
     if extra:
         document.update(extra)
     path.write_text(json.dumps(document))

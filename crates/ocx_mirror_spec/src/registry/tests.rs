@@ -18,6 +18,8 @@ mod support;
 
 #[path = "tests/load.rs"]
 mod load;
+#[path = "tests/signing.rs"]
+mod signing;
 #[path = "tests/types.rs"]
 mod types;
 #[path = "tests/validate.rs"]

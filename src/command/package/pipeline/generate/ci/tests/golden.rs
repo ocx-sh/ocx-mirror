@@ -77,6 +77,7 @@ const NATIVE_FIXTURES: &[&str] = &[
     "mirror-variants.yml",
     "mirror-pylock.yml",
     "mirror-pypi.yml",
+    "mirror-pypi-libc.yml",
     // The `sign:` matrix (C-071). Four non-GHCR shapes — public keyless, named
     // endpoints, and the two key forms — plus the GHCR cell, whose push job
     // already carried a `permissions:` block for `id-token: write` to join.
@@ -148,33 +149,55 @@ fn masking_the_build_stamp_leaves_the_setup_ocx_pin_asserted() {
     );
 }
 
+/// `(fixture, golden)` for the specs with an `sbom:` block. The goldens drop
+/// the `mirror-` prefix: they are the SBOM contract's own four (C-010).
+const SBOM_FIXTURES: &[(&str, &str)] = &[
+    ("mirror-sbom-minimal.yml", "sbom-minimal"),
+    ("mirror-sbom-upstream.yml", "sbom-upstream"),
+    ("mirror-sbom-command.yml", "sbom-command"),
+    ("mirror-sbom-command-keyless-ghcr.yml", "sbom-command-keyless-ghcr"),
+];
+
+/// Compare `fixture`'s rendering with `tests/golden/<golden>.txt`, or rewrite
+/// the golden under `UPDATE_GOLDEN`.
+fn assert_matches_golden(fixture: &str, golden: &str) {
+    let golden_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    let rendered = render_all_masked(fixture);
+    let golden_path = golden_dir.join(format!("{golden}.txt"));
+
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(golden_dir).unwrap();
+        std::fs::write(&golden_path, &rendered).unwrap();
+        return;
+    }
+
+    let expected = std::fs::read_to_string(&golden_path).unwrap_or_else(|e| {
+        panic!(
+            "missing golden {} for {fixture} ({e}); regenerate with UPDATE_GOLDEN=1",
+            golden_path.display()
+        )
+    });
+    assert_eq!(
+        rendered, expected,
+        "{fixture} drifted from its golden — every pinned mirror repo \
+         rendering a native spec would see this change"
+    );
+}
+
 #[test]
 fn native_specs_render_byte_identically_to_their_goldens() {
     // The single assertion that protects the pinned mirror corpus: a spec
     // without `containers:` must render exactly the bytes it renders today.
     // Regenerate deliberately with `UPDATE_GOLDEN=1 cargo test -p ocx-mirror`
     // and read the diff before committing it.
-    let golden_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
     for fixture in NATIVE_FIXTURES {
-        let rendered = render_all_masked(fixture);
-        let golden_path = golden_dir.join(format!("{}.txt", fixture.trim_end_matches(".yml")));
+        assert_matches_golden(fixture, fixture.trim_end_matches(".yml"));
+    }
+}
 
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::create_dir_all(golden_dir).unwrap();
-            std::fs::write(&golden_path, &rendered).unwrap();
-            continue;
-        }
-
-        let golden = std::fs::read_to_string(&golden_path).unwrap_or_else(|e| {
-            panic!(
-                "missing golden {} for {fixture} ({e}); regenerate with UPDATE_GOLDEN=1",
-                golden_path.display()
-            )
-        });
-        assert_eq!(
-            rendered, golden,
-            "{fixture} drifted from its golden — every pinned mirror repo \
-             rendering a native spec would see this change"
-        );
+#[test]
+fn sbom_specs_render_byte_identically_to_their_goldens() {
+    for (fixture, golden) in SBOM_FIXTURES {
+        assert_matches_golden(fixture, golden);
     }
 }

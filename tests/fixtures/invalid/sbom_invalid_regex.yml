@@ -1,0 +1,18 @@
+# expect: sbom.assets.default: invalid regex
+name: test
+target:
+  registry: localhost:5000
+  repository: test
+source:
+  type: github_release
+  owner: test
+  repo: test
+  tag_pattern: "^v(?P<version>\\d+)$"
+assets:
+  linux/amd64:
+    - "test\\.tar\\.gz"
+sign:
+  keyless: {}
+sbom:
+  assets:
+    default: ["("]

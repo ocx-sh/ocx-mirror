@@ -118,6 +118,22 @@ pub struct ResolvedSign {
     /// `OCX_IDENTITY_TOKEN` / `OCX_KEY_PASSWORD`. `BTreeMap` so the applied
     /// order is fixed and a test can assert on it.
     child_env: BTreeMap<&'static str, Secret>,
+    /// The spec's passphrase reference (`env://NAME`, `file://PATH`), never its
+    /// value, so a failure that names the child's `OCX_KEY_PASSWORD` can also
+    /// name where the spec reads it from.
+    passphrase_ref: Option<String>,
+}
+
+impl ResolvedSign {
+    /// The C-052 tail without `--sign`, for the `ocx package attest` argv.
+    pub(crate) fn flags(&self) -> &[String] {
+        &self.flags
+    }
+
+    /// Where the spec reads the key passphrase from, when it names one.
+    pub(crate) fn passphrase_ref(&self) -> Option<&str> {
+        self.passphrase_ref.as_deref()
+    }
 }
 
 /// The `--sign` tail for one `ocx package push` argv (C-052).
@@ -135,11 +151,15 @@ pub(crate) fn sign_push_args(sign: Option<&ResolvedSign>) -> Vec<String> {
 
 /// Apply the resolved secrets to an `ocx` child.
 ///
-/// Called beside [`forward_ocx_env`] at every spawn site. The two are separate
+/// Called beside [`forward_ocx_env`] at every spawn site, `None` for a child that signs nothing. The two are separate
 /// because `OCX_VARS` is a *forwarding* list — names inherited from this
 /// process — and these two values are resolved here, from refs, and may not
 /// exist in this process's environment at all.
-pub(crate) fn ocx_child_env(cmd: &mut tokio::process::Command, sign: Option<&ResolvedSign>) {
+pub fn ocx_child_env(cmd: &mut tokio::process::Command, sign: Option<&ResolvedSign>) {
+    // The runner's own signing secrets are not the spec's: removed first, so a
+    // ref the spec left unset cannot fall back to an identity nobody named, and
+    // a child that signs nothing (`None`) never holds them at all.
+    cmd.env_remove(ENV_IDENTITY_TOKEN).env_remove(ENV_KEY_PASSWORD);
     let Some(resolved) = sign else { return };
     for (name, secret) in &resolved.child_env {
         cmd.env(name, secret.expose());
@@ -200,6 +220,13 @@ pub fn resolve_sign(
 ) -> Result<ResolvedSign, MirrorError> {
     let mut flags = Vec::new();
     let mut child_env = BTreeMap::new();
+    let passphrase_ref = match &config.key {
+        Some(KeyConfig::Full(full)) => match &full.passphrase {
+            Some(reference @ (Ref::Env(_) | Ref::File(_))) => Some(String::from(reference.clone())),
+            _ => None,
+        },
+        _ => None,
+    };
 
     match (&config.keyless, &config.key) {
         (Some(keyless), None) => {
@@ -224,7 +251,11 @@ pub fn resolve_sign(
         }
     }
 
-    Ok(ResolvedSign { flags, child_env })
+    Ok(ResolvedSign {
+        flags,
+        child_env,
+        passphrase_ref,
+    })
 }
 
 /// `--sign --fulcio-url <U> --rekor-url <U>`, both endpoints always present.
@@ -275,6 +306,29 @@ fn resolve_key(
         KeyConfig::Reference(reference) => (reference, &None, &None),
         KeyConfig::Full(full) => (&full.reference, &full.passphrase, &full.rekor),
     };
+
+    // The reference still travels verbatim below, but an `env://` one is checked
+    // now: left to the child, a missing variable surfaces only when the child
+    // first signs, after the whole copy. Only that form is read, because a
+    // `file://` or bare path may name a key that is not UTF-8 text.
+    if let Ref::Env(name) = reference
+        && [ENV_IDENTITY_TOKEN, ENV_KEY_PASSWORD].contains(&name.as_str())
+    {
+        // `ocx_child_env` removes these two from the child, so the signer would
+        // fail after the copy.
+        return Err(MirrorError::SignMaterialMissing {
+            field: "sign.key.ref".to_string(),
+            source: format!("environment variable {name} is not passed to the signer"),
+        });
+    }
+    if let Ref::Env(name) = reference
+        && lookup(name).is_none_or(|value| value.is_empty())
+    {
+        return Err(MirrorError::SignMaterialMissing {
+            field: "sign.key.ref".to_string(),
+            source: format!("environment variable {name} is unset or empty"),
+        });
+    }
 
     // Verbatim: `env://NAME` here means "the variable holds the PEM", which is
     // ocx's grammar, not a mirror indirection to resolve.

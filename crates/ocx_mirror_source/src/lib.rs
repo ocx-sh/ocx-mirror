@@ -29,4 +29,9 @@ pub struct VersionInfo {
     /// `sha256:<hex>`. Sparse — an asset whose source declares none is absent.
     pub asset_digests: HashMap<String, String>,
     pub is_prerelease: bool,
+    /// Upstream SBOM references declared per asset, keyed by asset name.
+    /// Sparse — an asset without its own reference is absent.
+    pub sboms: HashMap<String, url_index::SbomRef>,
+    /// The version-level SBOM reference, for platforms whose asset has none.
+    pub sbom_default: Option<url_index::SbomRef>,
 }

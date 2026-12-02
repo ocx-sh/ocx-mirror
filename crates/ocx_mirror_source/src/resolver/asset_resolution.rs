@@ -4,6 +4,8 @@
 use ocx_oci::Platform;
 use url::Url;
 
+use crate::url_index::SbomRef;
+
 /// Result of resolving assets for a version across all platforms.
 #[derive(Debug)]
 pub enum AssetResolution {
@@ -21,6 +23,9 @@ pub struct ResolvedPlatformAsset {
     pub url: Url,
     /// `sha256:<hex>` the source declared for this asset, when it declared one.
     pub digest: Option<String>,
+    /// The upstream SBOM for this platform (C-003). Set only by
+    /// [`resolve_sboms`](super::resolve_sboms), i.e. for a spec with `sbom:`.
+    pub sbom: Option<SbomRef>,
 }
 
 /// A platform that matched multiple distinct assets — this is an error.

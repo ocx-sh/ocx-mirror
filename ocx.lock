@@ -1,9 +1,9 @@
 [metadata]
 lock_version = 4
 declaration_hash_version = 1
-declaration_hash = "sha256:64576b25ceac7a91ecd1e9732cc6326816d08cecd4181f20de359234da8edc2c"
+declaration_hash = "sha256:127bf5c2d91ef2830be67b651cfc3c1506f43628837826b464c94eca76a2fb56"
 generated_by = "ocx 0.6.8"
-generated_at = "2026-11-30T11:42:37Z"
+generated_at = "2026-12-01T22:39:30Z"
 
 [[tool]]
 name = "bazelisk"
@@ -44,6 +44,19 @@ declared = "ocx.sh/bazelbuild/bazel:9.2.0"
 "linux/amd64+libc.glibc" = "sha256:839e9612c62619516f43861234da603af4475880d95d9575cdc445cb890e63dc"
 "linux/arm64+libc.glibc" = "sha256:019a098cc4257c51b949cbc3bb0df66a7cd63721e2809d40328a8d544c884af5"
 "windows/amd64" = "sha256:d2e5c396805d0a0e5037f76b03cce191d2518a59f2399efcaeff4673f06fb9a4"
+
+[[tool]]
+name = "cosign"
+group = "default"
+repository = "ocx.sh/sigstore/cosign"
+declared = "ocx.sh/sigstore/cosign:3.1.1"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:ec417cb34aa12c7ee87458fe7ebba9111afbde80f841c49be367bf6d1cc08f10"
+"darwin/arm64" = "sha256:3758c52546f1bf3867d6080b3e0d20103ae40cdf016ae5e47592a93247f73854"
+"linux/amd64" = "sha256:10d3ef6ef2d9a37e8239db2c67576b399eb6b30d7395f5f507c0c16b5c109637"
+"linux/arm64" = "sha256:95a2764e4fe976b3f0c1a3576cd67041f35ebf4a1c0d36f21da6de27604045bc"
+"windows/amd64" = "sha256:e14e23c3c751b9cd0d45e449f4a0a99837e91e2874dba661afc2fcdaba8dda3c"
 
 [[tool]]
 name = "git-cliff"
@@ -268,6 +281,19 @@ declared = "ocx.sh/ocx/cli:0.6.8_20261115222333"
 "linux/arm64" = "sha256:058f110b4e3abdf503efa94168b601b662d981d5131e08a31b93c9c90fd2e96a"
 "windows/amd64" = "sha256:59dfb86e7e8e504a0eadad2a450910ac61d2ab92074c4bd12e9782983f54583c"
 "windows/arm64" = "sha256:e02631668c2f14683900fd5a8cb6e144ce28a95a96833c78c826671252a4c50c"
+
+[[tool]]
+name = "cosign"
+group = "test"
+repository = "ocx.sh/sigstore/cosign"
+declared = "ocx.sh/sigstore/cosign:3.1.1"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:ec417cb34aa12c7ee87458fe7ebba9111afbde80f841c49be367bf6d1cc08f10"
+"darwin/arm64" = "sha256:3758c52546f1bf3867d6080b3e0d20103ae40cdf016ae5e47592a93247f73854"
+"linux/amd64" = "sha256:10d3ef6ef2d9a37e8239db2c67576b399eb6b30d7395f5f507c0c16b5c109637"
+"linux/arm64" = "sha256:95a2764e4fe976b3f0c1a3576cd67041f35ebf4a1c0d36f21da6de27604045bc"
+"windows/amd64" = "sha256:e14e23c3c751b9cd0d45e449f4a0a99837e91e2874dba661afc2fcdaba8dda3c"
 
 [[tool]]
 name = "uv"

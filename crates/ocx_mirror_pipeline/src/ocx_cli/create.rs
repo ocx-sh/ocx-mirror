@@ -19,6 +19,7 @@ use ocx_mirror_spec::BinScanMode;
 use ocx_oci::Platform;
 
 use super::forward_ocx_env;
+use super::sign::ocx_child_env;
 
 /// How long one `ocx package create` may run before it is killed.
 ///
@@ -125,6 +126,7 @@ pub async fn create(ocx_binary: &Path, args: &[String], timeout: Duration) -> Re
     let mut cmd = tokio::process::Command::new(ocx_binary);
     cmd.args(args);
     forward_ocx_env(&mut cmd);
+    ocx_child_env(&mut cmd, None);
     // A timed-out create would otherwise keep writing a bundle the retry, or
     // the next run's resume, is about to read.
     cmd.kill_on_drop(true);

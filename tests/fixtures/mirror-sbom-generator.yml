@@ -1,0 +1,63 @@
+# Mirror spec: a url_index generator source with `sbom.command` — the cache property sweeps it.
+name: nodejs
+target:
+  registry: ocx.sh
+  repository: nodejs
+
+source:
+  type: url_index
+  generator:
+    command: ["uv", "run", "generate.py"]
+    working_directory: scripts
+
+assets:
+  linux/amd64:
+    - "node-.*-linux-x64\\.tar\\.xz"
+  linux/arm64:
+    - "node-.*-linux-arm64\\.tar\\.xz"
+  darwin/arm64:
+    - "node-.*-darwin-arm64\\.tar\\.gz"
+  darwin/amd64:
+    - "node-.*-darwin-x64\\.tar\\.gz"
+  windows/amd64:
+    - "node-.*-win-x64\\.zip"
+
+asset_type:
+  type: archive
+  strip_components: 1
+
+skip_prereleases: true
+cascade: true
+
+tests:
+  - name: version
+    command: node --version
+  - name: npm-version
+    command: npm --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+  darwin/arm64:
+    runner: macos-latest
+    shell: bash
+  windows/amd64:
+    runner: windows-latest
+    shell: pwsh
+    tests:
+      - name: version
+        command: node.exe --version
+      - name: npm-version
+        command: npm.cmd --version
+
+
+notify:
+  discord:
+    webhook_secret: DISCORD_WEBHOOK_URL
+
+sign:
+  key: env://MIRROR_SIGNING_KEY
+
+sbom:
+  command: ["uvx", "--from", "git+https://github.com/ocx-sh/ocx-mirror-sdk@0123456789abcdef0123456789abcdef01234567", "ocx-mirror-sbom-syft"]
+  timeout_seconds: 900

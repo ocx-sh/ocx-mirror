@@ -1,0 +1,15 @@
+# `index_copy: verbatim` serves the upstream index byte for byte; `include` filters it,
+# so the upstream signature could not cover what is served.
+# expect: cannot combine with `include`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    index_copy: verbatim
+    index_signature: enforce
+    include: ["kitware/*"]

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::VersionInfo;
-use crate::generator::GeneratorConfig;
+use crate::generator::{GeneratorConfig, GeneratorEnv};
 
 /// Root of the url_index JSON format.
 ///
@@ -29,10 +29,50 @@ pub struct RemoteVersionEntry {
     pub prerelease: bool,
     /// Map of asset filename to its download URL, bare or digest-carrying.
     pub assets: HashMap<String, IndexAsset>,
+    /// The version's SBOM, used for every platform whose asset carries none of
+    /// its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sbom: Option<SbomRef>,
+}
+
+/// A reference to a published SBOM document: a bare URL, or an object
+/// carrying the URL plus its sha256.
+///
+/// ```json
+/// "sbom": "https://example.com/tool.cdx.json"
+/// "sbom": { "url": "https://example.com/tool.cdx.json", "sha256": "9f86d081…" }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum SbomRef {
+    /// `"sbom": "<url>"`
+    Url(String),
+    /// `"sbom": { "url": "<url>", "sha256": "<hex>" }`
+    ///
+    /// `sha256` is required: an object without it is a verbose string.
+    Verified { url: String, sha256: String },
+}
+
+impl SbomRef {
+    /// The SBOM URL, whichever form declared it.
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Url(url) | Self::Verified { url, .. } => url,
+        }
+    }
+
+    /// The digest exactly as the document spelled it.
+    pub fn digest(&self) -> Option<&str> {
+        match self {
+            Self::Url(_) => None,
+            Self::Verified { sha256, .. } => Some(sha256),
+        }
+    }
 }
 
 /// One asset in a url_index document: a bare download URL, or an object
-/// carrying the URL plus the publisher's sha256.
+/// carrying the URL plus the publisher's sha256 and/or an SBOM reference.
 ///
 /// Untagged, so the schema renders the two forms as alternatives and every
 /// generator written against v1 keeps validating — additive, so the document
@@ -41,7 +81,7 @@ pub struct RemoteVersionEntry {
 /// ```json
 /// "assets": {
 ///   "tool-linux-amd64.tar.gz": "https://example.com/tool-linux-amd64.tar.gz",
-///   "tool-darwin-arm64.tar.gz": { "url": "https://…", "sha256": "9f86d081…" }
+///   "tool-darwin-arm64.tar.gz": { "url": "https://…", "sha256": "9f86d081…", "sbom": "https://…" }
 /// }
 /// ```
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -50,10 +90,17 @@ pub struct RemoteVersionEntry {
 pub enum IndexAsset {
     /// `"<name>": "<url>"`
     Url(String),
-    /// `"<name>": { "url": "<url>", "sha256": "<hex>" }`
+    /// `"<name>": { "url": "<url>", "sha256": "<hex>", "sbom": … }`
     ///
-    /// `sha256` is required: an object without it is a verbose string.
-    Verified { url: String, sha256: String },
+    /// Only `url` is required: an object with just that equals the string form.
+    Verified {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        /// Overrides the version's SBOM for the platform this asset serves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sbom: Option<SbomRef>,
+    },
 }
 
 impl IndexAsset {
@@ -69,7 +116,15 @@ impl IndexAsset {
     pub fn digest(&self) -> Option<&str> {
         match self {
             Self::Url(_) => None,
-            Self::Verified { sha256, .. } => Some(sha256),
+            Self::Verified { sha256, .. } => sha256.as_deref(),
+        }
+    }
+
+    /// The asset's own SBOM reference, if it declares one.
+    pub fn sbom(&self) -> Option<&SbomRef> {
+        match self {
+            Self::Url(_) => None,
+            Self::Verified { sbom, .. } => sbom.as_ref(),
         }
     }
 }
@@ -81,6 +136,9 @@ pub struct UrlIndexVersion {
     /// Asset name to its download URL, bare or carrying a `sha256`. Same two
     /// forms the fetched document uses — one type, one contract.
     pub assets: HashMap<String, IndexAsset>,
+    /// The version's SBOM; same two forms as the fetched document.
+    #[serde(default)]
+    pub sbom: Option<SbomRef>,
 }
 
 /// A declared digest as `verify_digest` will re-parse it at download time.
@@ -122,18 +180,34 @@ fn split_assets(
     Ok((urls, digests))
 }
 
+/// Build one `VersionInfo` from a version's parts, shared by the fetched and
+/// inline forms so the two cannot drift.
+fn version_info(
+    version: &str,
+    prerelease: bool,
+    assets: &HashMap<String, IndexAsset>,
+    sbom_default: &Option<SbomRef>,
+) -> anyhow::Result<VersionInfo> {
+    let (urls, asset_digests) = split_assets(assets, version)?;
+    let sboms = assets
+        .iter()
+        .filter_map(|(name, asset)| asset.sbom().map(|sbom| (name.clone(), sbom.clone())))
+        .collect();
+    Ok(VersionInfo {
+        version: version.to_string(),
+        assets: urls,
+        asset_digests,
+        is_prerelease: prerelease,
+        sboms,
+        sbom_default: sbom_default.clone(),
+    })
+}
+
 /// Parse a `RemoteIndex` into a list of `VersionInfo` entries.
 fn parse_remote_index(index: RemoteIndex) -> anyhow::Result<Vec<VersionInfo>> {
     let mut versions = Vec::with_capacity(index.versions.len());
     for (version, entry) in &index.versions {
-        let (assets, asset_digests) = split_assets(&entry.assets, version)?;
-
-        versions.push(VersionInfo {
-            version: version.clone(),
-            assets,
-            asset_digests,
-            is_prerelease: entry.prerelease,
-        });
+        versions.push(version_info(version, entry.prerelease, &entry.assets, &entry.sbom)?);
     }
     Ok(versions)
 }
@@ -142,14 +216,7 @@ fn parse_remote_index(index: RemoteIndex) -> anyhow::Result<Vec<VersionInfo>> {
 pub fn from_inline(versions: &HashMap<String, UrlIndexVersion>) -> anyhow::Result<Vec<VersionInfo>> {
     let mut result = Vec::with_capacity(versions.len());
     for (version, entry) in versions {
-        let (assets, asset_digests) = split_assets(&entry.assets, version)?;
-
-        result.push(VersionInfo {
-            version: version.clone(),
-            assets,
-            asset_digests,
-            is_prerelease: entry.prerelease,
-        });
+        result.push(version_info(version, entry.prerelease, &entry.assets, &entry.sbom)?);
     }
     Ok(result)
 }
@@ -165,8 +232,12 @@ pub async fn from_remote(url: &str) -> anyhow::Result<Vec<VersionInfo>> {
 }
 
 /// Run a generator command and parse its stdout as url_index JSON.
-pub async fn from_generator(config: &GeneratorConfig, spec_dir: &Path) -> anyhow::Result<Vec<VersionInfo>> {
-    let stdout = super::generator::run(config, spec_dir).await?;
+pub async fn from_generator(
+    config: &GeneratorConfig,
+    spec_dir: &Path,
+    env: GeneratorEnv,
+) -> anyhow::Result<Vec<VersionInfo>> {
+    let stdout = super::generator::run(config, spec_dir, env).await?;
     let index: RemoteIndex = serde_json::from_slice(&stdout)
         .map_err(|e| anyhow::anyhow!("generator output is not valid url_index JSON: {e}"))?;
     parse_remote_index(index)
@@ -189,6 +260,7 @@ mod tests {
             UrlIndexVersion {
                 prerelease: false,
                 assets,
+                sbom: None,
             },
         );
 
@@ -207,6 +279,7 @@ mod tests {
             UrlIndexVersion {
                 prerelease: true,
                 assets: HashMap::new(),
+                sbom: None,
             },
         );
 
@@ -232,6 +305,7 @@ mod tests {
                     "tool-linux.tar.gz".to_string(),
                     IndexAsset::Url("https://example.com/tool-linux.tar.gz".to_string()),
                 )]),
+                sbom: None,
             },
         );
         versions.insert(
@@ -242,6 +316,7 @@ mod tests {
                     "tool-linux.tar.gz".to_string(),
                     IndexAsset::Url("https://example.com/tool-2-linux.tar.gz".to_string()),
                 )]),
+                sbom: None,
             },
         );
 
@@ -269,7 +344,9 @@ mod tests {
             timeout_seconds: 10,
         };
 
-        let result = from_generator(&config, Path::new(".")).await.unwrap();
+        let result = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].version, "1.0.0");
         assert!(!result[0].is_prerelease);
@@ -284,7 +361,9 @@ mod tests {
             timeout_seconds: 10,
         };
 
-        let err = from_generator(&config, Path::new(".")).await.unwrap_err();
+        let err = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("failed"), "Expected failure message, got: {msg}");
         assert!(msg.contains("err"), "Expected stderr in message, got: {msg}");
@@ -298,7 +377,9 @@ mod tests {
             timeout_seconds: 10,
         };
 
-        let err = from_generator(&config, Path::new(".")).await.unwrap_err();
+        let err = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("no output"), "Expected 'no output' error, got: {msg}");
     }
@@ -311,7 +392,9 @@ mod tests {
             timeout_seconds: 10,
         };
 
-        let err = from_generator(&config, Path::new(".")).await.unwrap_err();
+        let err = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("not valid"), "Expected JSON parse error, got: {msg}");
     }
@@ -324,7 +407,9 @@ mod tests {
             timeout_seconds: 1,
         };
 
-        let err = from_generator(&config, Path::new(".")).await.unwrap_err();
+        let err = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("timed out"), "Expected timeout error, got: {msg}");
     }
@@ -337,7 +422,9 @@ mod tests {
             timeout_seconds: 10,
         };
 
-        let err = from_generator(&config, Path::new(".")).await.unwrap_err();
+        let err = from_generator(&config, Path::new("."), GeneratorEnv::Inherit)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("failed to run"), "Expected spawn failure, got: {msg}");
     }
@@ -428,9 +515,11 @@ mod tests {
                     "tool.tar.gz".to_string(),
                     IndexAsset::Verified {
                         url: "https://example.com/tool.tar.gz".to_string(),
-                        sha256: HEX.to_string(),
+                        sha256: Some(HEX.to_string()),
+                        sbom: None,
                     },
                 )]),
+                sbom: None,
             },
         )]);
 
@@ -446,6 +535,7 @@ mod tests {
             RemoteVersionEntry {
                 prerelease: false,
                 assets: HashMap::from([("tool.tar.gz".to_string(), IndexAsset::Url("not-a-url".to_string()))]),
+                sbom: None,
             },
         );
 
@@ -454,5 +544,111 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("invalid URL"), "Expected URL error, got: {err}");
+    }
+    const SBOM_URL: &str = "https://example.com/tool.cdx.json";
+
+    fn parse_one(asset: &str, version_extra: &str) -> VersionInfo {
+        let index: RemoteIndex = serde_json::from_str(&format!(
+            r#"{{"versions":{{"1.0.0":{{{version_extra}"assets":{{"tool.tar.gz":{asset}}}}}}}}}"#
+        ))
+        .expect("document must parse");
+        parse_remote_index(index).unwrap().remove(0)
+    }
+
+    #[test]
+    fn old_documents_carry_no_sbom() {
+        let info = parse_one(r#""https://example.com/tool.tar.gz""#, "");
+        assert!(info.sboms.is_empty());
+        assert!(info.sbom_default.is_none());
+    }
+
+    #[test]
+    fn url_only_object_equals_string_form() {
+        let string = parse_one(r#""https://example.com/tool.tar.gz""#, "");
+        let object = parse_one(r#"{"url":"https://example.com/tool.tar.gz"}"#, "");
+        assert_eq!(string.assets, object.assets);
+        assert_eq!(string.asset_digests, object.asset_digests);
+        assert!(object.sboms.is_empty() && object.sbom_default.is_none());
+    }
+
+    #[test]
+    fn url_and_sha256_object_still_verifies() {
+        let info = parse_one(
+            &format!(r#"{{"url":"https://example.com/tool.tar.gz","sha256":"{HEX}"}}"#),
+            "",
+        );
+        assert_eq!(info.asset_digests["tool.tar.gz"], format!("sha256:{HEX}"));
+    }
+
+    #[test]
+    fn asset_level_sbom_string_and_object() {
+        let info = parse_one(
+            &format!(r#"{{"url":"https://example.com/tool.tar.gz","sbom":"{SBOM_URL}"}}"#),
+            "",
+        );
+        assert_eq!(info.sboms["tool.tar.gz"], SbomRef::Url(SBOM_URL.to_string()));
+        assert!(info.asset_digests.is_empty(), "an sbom is not an asset digest");
+
+        let info = parse_one(
+            &format!(r#"{{"url":"https://example.com/tool.tar.gz","sbom":{{"url":"{SBOM_URL}","sha256":"{HEX}"}}}}"#),
+            "",
+        );
+        assert_eq!(
+            info.sboms["tool.tar.gz"],
+            SbomRef::Verified {
+                url: SBOM_URL.to_string(),
+                sha256: HEX.to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn version_level_sbom_string_and_object() {
+        let info = parse_one(
+            r#""https://example.com/tool.tar.gz""#,
+            &format!(r#""sbom":"{SBOM_URL}","#),
+        );
+        assert_eq!(info.sbom_default, Some(SbomRef::Url(SBOM_URL.to_string())));
+        assert!(info.sboms.is_empty());
+
+        let info = parse_one(
+            r#""https://example.com/tool.tar.gz""#,
+            &format!(r#""sbom":{{"url":"{SBOM_URL}","sha256":"{HEX}"}},"#),
+        );
+        assert_eq!(info.sbom_default.as_ref().and_then(SbomRef::digest), Some(HEX));
+    }
+
+    #[test]
+    fn sbom_object_without_sha256_is_refused() {
+        let doc = format!(
+            r#"{{"versions":{{"1.0.0":{{"sbom":{{"url":"{SBOM_URL}"}},"assets":{{"t":"https://example.com/t"}}}}}}}}"#
+        );
+        assert!(serde_json::from_str::<RemoteIndex>(&doc).is_err());
+        let doc = format!(
+            r#"{{"versions":{{"1.0.0":{{"assets":{{"t":{{"url":"https://example.com/t","sbom":{{"url":"{SBOM_URL}"}}}}}}}}}}}}"#
+        );
+        assert!(serde_json::from_str::<RemoteIndex>(&doc).is_err());
+    }
+
+    #[test]
+    fn inline_version_carries_sboms() {
+        let versions = HashMap::from([(
+            "1.0.0".to_string(),
+            UrlIndexVersion {
+                prerelease: false,
+                assets: HashMap::from([(
+                    "tool.tar.gz".to_string(),
+                    IndexAsset::Verified {
+                        url: "https://example.com/tool.tar.gz".to_string(),
+                        sha256: None,
+                        sbom: Some(SbomRef::Url(SBOM_URL.to_string())),
+                    },
+                )]),
+                sbom: Some(SbomRef::Url("https://example.com/v.json".to_string())),
+            },
+        )]);
+        let info = from_inline(&versions).unwrap().remove(0);
+        assert_eq!(info.sboms["tool.tar.gz"].url(), SBOM_URL);
+        assert_eq!(info.sbom_default.unwrap().url(), "https://example.com/v.json");
     }
 }

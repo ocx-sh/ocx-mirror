@@ -43,6 +43,26 @@ impl SpecSlot {
                 repo_root.display(),
             ))
         })?;
+        // The path lands unquoted in `run:` lines and as a file-name suffix, so
+        // refuse what a shell would split or expand rather than quote it everywhere.
+        let shown = slash_path(relative);
+        if !shown
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '+' | '/' | '-'))
+        {
+            return Err(MirrorError::SpecUsageError(format!(
+                "spec path {shown} has a character outside [A-Za-z0-9._@+/-] — generated workflows \
+                 spell it unquoted in shell commands and in file names; rename the path"
+            )));
+        }
+        // A leading `-` would be read as an option by `--spec <path>` and by the
+        // positional verbs; refused rather than rendered with a `./` prefix.
+        if shown.starts_with('-') {
+            return Err(MirrorError::SpecUsageError(format!(
+                "spec path {shown} starts with '-' — generated workflows spell it unquoted as a \
+                 command argument, where it would read as an option; rename the path"
+            )));
+        }
         // A base above the root is the same failure as a spec above the root,
         // one step further out: `paths:` can only name files the workflow's own
         // repository contains, so a trigger for it would silently never fire —
@@ -120,6 +140,16 @@ impl SpecSlot {
             String::new()
         } else {
             format!(" --spec {}", self.source())
+        }
+    }
+
+    /// The spec path as a positional argument, for the verbs that take it so
+    /// (`pipeline sign`); empty for the repository's root `mirror.yml`.
+    pub fn spec_positional(&self) -> String {
+        if self.is_default() {
+            String::new()
+        } else {
+            format!(" {}", self.source())
         }
     }
 
@@ -231,4 +261,22 @@ pub fn indent_entries(entries: &[String]) -> String {
         .map(|entry| format!("      - {entry}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_path_starting_with_a_dash_is_refused() {
+        let root = Path::new("/repo");
+        for spec in ["/repo/-x.yml", "/repo/./-tool.yml", "/repo/-dir/mirror.yml"] {
+            let error = SpecSlot::new(Path::new(spec), &[], root).expect_err(spec);
+            assert!(
+                matches!(&error, MirrorError::SpecUsageError(msg) if msg.contains("starts with '-'")),
+                "{spec}: {error:?}"
+            );
+        }
+        SpecSlot::new(Path::new("/repo/specs/-x.yml"), &[], root).expect("a dash after the first component is fine");
+    }
 }

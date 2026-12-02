@@ -34,7 +34,7 @@ cases = 0
 label = "//:ocx_mirror_test"
 crate = "ocx_mirror"
 suite = "ocx_mirror"
-cases = 402
+cases = 473
 
 [[target]]
 label = "//:registry_spec_validation"
@@ -46,7 +46,7 @@ cases = 1
 label = "//:source_scan"
 crate = "ocx_mirror"
 suite = "ocx_mirror::source_scan"
-cases = 3
+cases = 4
 
 [[target]]
 label = "//:spec_validation"
@@ -64,19 +64,19 @@ cases = 12
 label = "//crates/ocx_mirror_error:ocx_mirror_error_test"
 crate = "ocx_mirror_error"
 suite = "ocx_mirror_error"
-cases = 22
+cases = 34
 
 [[target]]
 label = "//crates/ocx_mirror_http:ocx_mirror_http_test"
 crate = "ocx_mirror_http"
 suite = "ocx_mirror_http"
-cases = 22
+cases = 30
 
 [[target]]
 label = "//crates/ocx_mirror_pipeline:ocx_mirror_pipeline_test"
 crate = "ocx_mirror_pipeline"
 suite = "ocx_mirror_pipeline"
-cases = 520
+cases = 984
 
 [[target]]
 label = "//crates/ocx_mirror_report:ocx_mirror_report_test"
@@ -88,13 +88,13 @@ cases = 58
 label = "//crates/ocx_mirror_source:ocx_mirror_source_test"
 crate = "ocx_mirror_source"
 suite = "ocx_mirror_source"
-cases = 62
+cases = 79
 
 [[target]]
 label = "//crates/ocx_mirror_spec:ocx_mirror_spec_test"
 crate = "ocx_mirror_spec"
 suite = "ocx_mirror_spec"
-cases = 555
+cases = 585
 
 [[target]]
 label = "//crates/ocx_mirror_test_support:ocx_mirror_test_support_test"

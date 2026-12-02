@@ -39,3 +39,6 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_version.test_json_carries_the_placeholder_provenance[format-json]: release bytes: the release binary lacks the `__testing` seams this test drives
 - tests.test_version.test_json_carries_the_placeholder_provenance[json]: release bytes: the release binary lacks the `__testing` seams this test drives
 - tests.test_version.test_verbose_plain_names_the_placeholder_commit_and_channel: release bytes: the release binary lacks the `__testing` seams this test drives
+- tests.test_registry_sync_run.test_a_missing_ocx_binary_during_resigning_aborts_the_run_with_69_whatever_on_error_says[continue]: the stand-in `ocx` is a shell script
+- tests.test_registry_sync_run.test_a_missing_ocx_binary_during_resigning_aborts_the_run_with_69_whatever_on_error_says[fail_fast]: the stand-in `ocx` is a shell script
+- tests.test_registry_sync_run.test_a_resign_tool_that_exits_with_a_verdict_fails_each_package_and_the_run_goes_on: the stand-in `ocx` is a shell script

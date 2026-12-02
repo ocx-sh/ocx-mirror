@@ -293,3 +293,323 @@ async fn record_digest_overwrites_a_previous_value() {
 
     assert_eq!(read_recorded_digest(&path).await.unwrap(), Some("second".to_string()));
 }
+
+// ── record_published / check_rollback contract ─────────────────────────
+//
+// The mark is the highest verified upstream `expires` a tree has published;
+// the file format is one RFC 3339 timestamp.
+
+fn at(day: u32) -> DateTime<Utc> {
+    chrono::TimeZone::with_ymd_and_hms(&Utc, 2030, 1, day, 0, 0, 0).unwrap()
+}
+
+/// A cache root and an output tree that exists (the digest key canonicalizes it).
+fn fixture() -> (TempDir, TempDir) {
+    (TempDir::new().unwrap(), TempDir::new().unwrap())
+}
+
+async fn publish(cache: &Path, output: &Path, expires: Option<DateTime<Utc>>) {
+    record_published(cache, output, "src", "digest-1", expires)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_lower_expiry_than_the_recorded_mark_is_refused() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    let refused = check_rollback(cache.path(), output.path(), "src", at(10))
+        .await
+        .expect_err("a lower verified expiry is a rollback");
+    assert_eq!(
+        refused,
+        RollbackRefused::Lower {
+            stored: at(20),
+            offered: at(10)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_rollback_message_does_not_claim_a_refusal_the_caller_may_not_make() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    let refused = check_rollback(cache.path(), output.path(), "src", at(10))
+        .await
+        .expect_err("a rollback");
+    let message = refused.to_string();
+    assert!(message.contains("rollback"), "{message}");
+    assert!(!message.contains("refusing"), "{message}");
+}
+
+#[tokio::test]
+async fn a_higher_or_equal_expiry_is_accepted() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    assert_eq!(check_rollback(cache.path(), output.path(), "src", at(20)).await, Ok(()));
+    assert_eq!(check_rollback(cache.path(), output.path(), "src", at(25)).await, Ok(()));
+}
+
+#[tokio::test]
+async fn no_mark_yet_accepts_anything() {
+    let (cache, output) = fixture();
+    assert_eq!(check_rollback(cache.path(), output.path(), "src", at(1)).await, Ok(()));
+}
+
+#[tokio::test]
+async fn none_leaves_the_mark_untouched() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    publish(cache.path(), output.path(), None).await;
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(10))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_mark_is_never_lowered_by_a_later_record() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    publish(cache.path(), output.path(), Some(at(5))).await;
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(10))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_higher_record_raises_the_mark() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    publish(cache.path(), output.path(), Some(at(25))).await;
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(22))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_refused_source_that_records_nothing_leaves_the_mark_where_it_was() {
+    // The caller contract: a refused check is followed by no record call. The
+    // mark must then still be the old one — it neither moved nor vanished.
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(10))
+            .await
+            .is_err()
+    );
+    assert_eq!(check_rollback(cache.path(), output.path(), "src", at(20)).await, Ok(()));
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(19))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn the_mark_is_kept_per_source() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    assert_eq!(
+        check_rollback(cache.path(), output.path(), "other", at(1)).await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_record_is_durable_and_leaves_no_partial_file_behind() {
+    let (cache, output) = fixture();
+    publish(cache.path(), output.path(), Some(at(20))).await;
+    let digest = digest_file(cache.path(), output.path(), "src").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&digest).unwrap(), "digest-1\n");
+    let names: Vec<String> = std::fs::read_dir(digest.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.contains("tmp")),
+        "no temp file may survive a write: {names:?}"
+    );
+    // The mark is on disk, not only in the process: it must hold in a fresh check.
+    assert!(
+        check_rollback(cache.path(), output.path(), "src", at(10))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_or_torn_mark_refuses_instead_of_reading_as_no_mark() {
+    // Fail closed: a mark that cannot be parsed must not erase the rollback
+    // bound, whatever a crashed write left in it.
+    for torn in [
+        "",
+        "\n",
+        "not a timestamp",
+        "2026-0",
+        "2026-01-01T00:00:00",
+        "\u{0}\u{0}",
+    ] {
+        let (cache, output) = fixture();
+        publish(cache.path(), output.path(), Some(at(20))).await;
+        let mark = mark_file(cache.path(), output.path(), "src").await.unwrap();
+        std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        std::fs::write(&mark, torn).unwrap();
+        assert!(
+            check_rollback(cache.path(), output.path(), "src", at(30))
+                .await
+                .is_err(),
+            "a mark of {torn:?} must refuse, even for a higher expiry"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_mark_write_leaves_the_digest_as_it_was() {
+    let (cache, output) = fixture();
+    let digest = digest_file(cache.path(), output.path(), "src").await.unwrap();
+    // A directory where the mark file belongs: the mark can be neither read nor written.
+    let mark = mark_file(cache.path(), output.path(), "src").await.unwrap();
+    std::fs::create_dir_all(&mark).unwrap();
+    record_published(cache.path(), output.path(), "src", "digest-2", Some(at(20)))
+        .await
+        .expect_err("an unwritable mark fails the record");
+    assert!(
+        !digest.exists(),
+        "no digest may short-circuit the next run past a mark that did not rise"
+    );
+}
+
+// ── the served-catalog record ───────────────────────────────────────────────
+
+fn sha(tag: char) -> String {
+    format!("sha256:{}", tag.to_string().repeat(64))
+}
+
+#[tokio::test]
+async fn served_catalog_record_sits_beside_the_mark() {
+    let (cache, output) = fixture();
+    let mark = mark_file(cache.path(), output.path(), "src").await.unwrap();
+    let served = served_catalog_file(cache.path(), output.path(), "src").await.unwrap();
+    assert_eq!(served, mark.with_file_name("src.served"));
+}
+
+#[tokio::test]
+async fn a_settled_record_reads_back_as_exactly_one_digest() {
+    let (cache, output) = fixture();
+    let path = served_catalog_file(cache.path(), output.path(), "src").await.unwrap();
+    record_served_catalog(&path, &[sha('a')]).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{}\n", sha('a')));
+    assert_eq!(
+        read_served_catalog(&path).await.unwrap(),
+        ServedRecord::Digests(vec![sha('a')])
+    );
+    // A second write replaces, never appends.
+    record_served_catalog(&path, &[sha('b')]).await.unwrap();
+    assert_eq!(
+        read_served_catalog(&path).await.unwrap(),
+        ServedRecord::Digests(vec![sha('b')])
+    );
+}
+
+#[tokio::test]
+async fn a_pending_record_accepts_the_old_and_the_new_digest() {
+    let (cache, output) = fixture();
+    let path = served_catalog_file(cache.path(), output.path(), "src").await.unwrap();
+    record_served_catalog(&path, &[sha('a'), sha('b')]).await.unwrap();
+    let record = read_served_catalog(&path).await.unwrap();
+    assert_eq!(record, ServedRecord::Digests(vec![sha('a'), sha('b')]));
+    for (bytes, tag) in [(b"old".as_slice(), 'a'), (b"new".as_slice(), 'b')] {
+        let digest = digest_of(bytes);
+        let record = ServedRecord::Digests(vec![digest.clone(), sha(tag)]);
+        assert_eq!(check_seed(&record, Some(bytes)), Ok(()), "{digest}");
+    }
+    assert!(check_seed(&record, Some(b"third")).is_err());
+}
+
+#[tokio::test]
+async fn an_unreadable_record_refuses_instead_of_reading_as_absent() {
+    let (cache, output) = fixture();
+    let path = served_catalog_file(cache.path(), output.path(), "src").await.unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for garbage in [
+        b"".as_slice(),
+        b"\n",
+        b"not a digest\n",
+        b"sha256:abc\n",
+        b"\xff\xfe\n",
+        b"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
+    ] {
+        std::fs::write(&path, garbage).unwrap();
+        let record = read_served_catalog(&path).await.unwrap();
+        assert!(matches!(record, ServedRecord::Unreadable(_)), "{garbage:?}: {record:?}");
+        assert!(check_seed(&record, Some(b"anything")).is_err(), "{garbage:?}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    let absent = read_served_catalog(&path).await.unwrap();
+    assert_eq!(absent, ServedRecord::Absent);
+    assert!(check_seed(&absent, Some(b"anything")).is_err(), "no trust on first use");
+}
+
+#[test]
+fn a_seed_without_a_catalog_is_refused_even_under_a_record() {
+    let record = ServedRecord::Digests(vec![digest_of(b"x")]);
+    assert!(check_seed(&record, None).is_err());
+}
+
+#[tokio::test]
+async fn forgetting_an_absent_record_is_fine() {
+    let (cache, output) = fixture();
+    let path = served_catalog_file(cache.path(), output.path(), "src").await.unwrap();
+    forget_served_catalog(&path).await.expect("nothing to forget");
+    record_served_catalog(&path, &[sha('a')]).await.unwrap();
+    forget_served_catalog(&path).await.unwrap();
+    assert!(!path.exists());
+}
+
+// ── --adopt-served-index ────────────────────────────────────────────────────
+
+#[test]
+fn the_bare_flag_adopts_only_unrecorded_trees_and_named_digests_only_their_own_source() {
+    let served = digest_of(b"served");
+    let other = digest_of(b"other");
+    let bare: &[String] = &[];
+    let named = std::slice::from_ref(&served);
+    let elsewhere = std::slice::from_ref(&other);
+    let contradicting = ServedRecord::Digests(vec![other.clone()]);
+    let unreadable = ServedRecord::Unreadable("it is not text".to_owned());
+    let pending = ServedRecord::Digests(vec![other.clone(), served.clone()]);
+
+    // Bare: only where no record exists.
+    assert_eq!(adoption(&ServedRecord::Absent, &served, bare), Adoption::Adopt);
+    assert_eq!(adoption(&pending, &served, bare), Adoption::AlreadyRecognized);
+    assert!(matches!(adoption(&contradicting, &served, bare), Adoption::Refuse(why) if why.contains(&other)));
+    assert!(matches!(adoption(&unreadable, &served, bare), Adoption::Refuse(_)));
+    // Named: exactly the sources serving a named digest, whatever their record.
+    for record in [&ServedRecord::Absent, &contradicting, &unreadable] {
+        assert_eq!(adoption(record, &served, named), Adoption::Adopt, "{record:?}");
+        assert_eq!(adoption(record, &served, elsewhere), Adoption::NotNamed, "{record:?}");
+    }
+    assert_eq!(adoption(&pending, &served, elsewhere), Adoption::AlreadyRecognized);
+}
+
+#[test]
+fn the_adopt_value_parser_takes_only_the_record_s_digest_form() {
+    let digest = digest_of(b"served");
+    assert_eq!(parse_served_digest(&digest), Ok(digest.clone()));
+    for bad in [
+        "",
+        "sha256:",
+        &digest[7..],
+        &digest.to_uppercase(),
+        &format!("{digest}\n"),
+        &format!("sha512:{}", &digest[7..]),
+    ] {
+        assert!(parse_served_digest(bad).is_err(), "{bad:?}");
+    }
+}

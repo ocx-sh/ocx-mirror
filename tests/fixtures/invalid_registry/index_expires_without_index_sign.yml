@@ -1,0 +1,12 @@
+# A lifetime for a signature nothing writes.
+# expect: index_expires_in_days: needs `index_sign:`
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+index_expires_in_days: 7
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream

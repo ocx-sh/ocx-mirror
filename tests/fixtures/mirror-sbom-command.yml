@@ -1,0 +1,38 @@
+# Mirror spec: `sbom.command` with a key signer — renders the sbom job.
+name: shfmt
+target:
+  registry: ocx.sh
+  repository: shfmt
+
+source:
+  type: github_release
+  owner: mvdan
+  repo: sh
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+
+assets:
+  linux/amd64:
+    - "shfmt_v.*_linux_amd64$"
+
+asset_type:
+  type: binary
+  name: shfmt
+
+skip_prereleases: true
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: shfmt --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+
+sign:
+  key: env://MIRROR_SIGNING_KEY
+
+sbom:
+  command: ["uvx", "--from", "git+https://github.com/ocx-sh/ocx-mirror-sdk@0123456789abcdef0123456789abcdef01234567", "ocx-mirror-sbom-syft"]
+  timeout_seconds: 900

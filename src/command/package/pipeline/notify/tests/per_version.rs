@@ -96,6 +96,7 @@ fn only_failing_versions_message_carries_the_ping() {
         reason: "test_failed".to_string(),
         failed_tests: vec![],
         job_url: None,
+        exit_code: None,
     }];
     let mut published_v102 = version(VersionStatus::Published, "1.0.2");
     published_v102.platforms_pushed = vec!["linux/amd64".to_string()];
@@ -213,6 +214,7 @@ fn each_message_has_correct_color_and_non_empty_url() {
         reason: "test_failed".to_string(),
         failed_tests: vec![],
         job_url: None,
+        exit_code: None,
     }];
     let mut failed_v102 = version(VersionStatus::Failed, "1.0.2");
     failed_v102.platforms_failed = vec![PlatformFailure {
@@ -220,6 +222,7 @@ fn each_message_has_correct_color_and_non_empty_url() {
         reason: "test_failed".to_string(),
         failed_tests: vec![],
         job_url: None,
+        exit_code: None,
     }];
     let summary = run_summary(vec![published_v100, partial_v101, failed_v102], true, true);
     let messages = build_messages(&summary, None);

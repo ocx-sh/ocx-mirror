@@ -3,7 +3,7 @@
 
 //! `ocx-mirror package pipeline` subcommand group.
 //!
-//! Ten subcommands implement the pre-publish multi-runner test pipeline:
+//! Eleven subcommands implement the pre-publish multi-runner test pipeline:
 //!
 //! | Subcommand | GHA job | Purpose |
 //! |---|---|---|
@@ -17,6 +17,7 @@
 //! | `patch` | (none) | Republish published metadata against the existing layers (CLI-only) |
 //! | `cascade` | `cascade` | Repair broken rolling aliases and announce what moved (dispatch, or on a timer via `cascade.schedule`) |
 //! | `sign` | (none) | Sign every published subject the target repository holds unsigned (CLI-only) |
+//! | `sbom` | `sbom` | Run the spec's `sbom.command` over prepared or pulled packages |
 
 pub mod announce;
 pub mod cascade;
@@ -27,6 +28,7 @@ pub mod patch;
 pub mod plan;
 pub mod prepare;
 pub mod push;
+pub mod sbom;
 pub mod sign;
 
 use ocx_console::DataInterface;
@@ -67,6 +69,10 @@ pub enum PipelineCommand {
 
     /// Sign every published subject that does not already carry a signature.
     Sign(sign::Sign),
+
+    /// Run the spec's `sbom.command` and write one CycloneDX document per
+    /// (version, platform).
+    Sbom(sbom::Sbom),
 }
 
 impl PipelineCommand {
@@ -90,7 +96,8 @@ impl PipelineCommand {
             | Self::Describe(_)
             | Self::Announce(_)
             | Self::Patch(_)
-            | Self::Cascade(_) => {}
+            | Self::Cascade(_)
+            | Self::Sbom(_) => {}
         }
     }
 
@@ -108,6 +115,7 @@ impl PipelineCommand {
             Self::Patch(cmd) => cmd.execute(printer).await,
             Self::Cascade(cmd) => cmd.execute(printer).await,
             Self::Sign(cmd) => cmd.execute(printer).await,
+            Self::Sbom(cmd) => cmd.execute(printer).await,
         }
     }
 }

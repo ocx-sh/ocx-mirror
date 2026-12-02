@@ -1,0 +1,12 @@
+# `tags` obeys the `include:` glob grammar: literal characters and `*` only.
+# expect: unsupported character
+target:
+  registry: localhost:5002
+  repository: mirror
+output: public
+destination: "{registry}/{namespace}/{package}"
+sources:
+  - registry: localhost:5001
+    index: https://index.example/
+    as: upstream
+    tags: ["3.**"]

@@ -181,6 +181,7 @@ fn build_version_entries_emits_variant_prefixed_tag() {
         asset_name: "cpython.tar.gz".to_string(),
         url: url::Url::parse("https://example.com/cpython.tar.gz").unwrap(),
         digest: None,
+        sbom: None,
     };
 
     let filtered = vec![
@@ -229,6 +230,7 @@ fn build_version_entries_carries_resolved_assets() {
             asset_name: "cpython-slim.tar.gz".to_string(),
             url: url::Url::parse("https://example.com/cpython-slim.tar.gz").unwrap(),
             digest: None,
+            sbom: None,
         }],
         is_prerelease: false,
     }];
@@ -479,4 +481,61 @@ fn a_v3_plan_document_still_deserializes() {
         report.versions[0].assets[0].digest.is_none(),
         "a v3 asset declares no digest, and prepare must read that as `off`",
     );
+}
+
+const ASSET_JSON: &str =
+    r#"{"platform":"linux/amd64","asset_name":"tool.tar.gz","url":"https://example.com/tool.tar.gz"}"#;
+
+/// An asset entry written before `sbom` existed parses and serializes back to
+/// the same bytes: the field is additive, `plan.json` stays v4.
+#[test]
+fn an_asset_without_sbom_round_trips_byte_identically() {
+    let asset: PlanAssetEntry = serde_json::from_str(ASSET_JSON).expect("an old asset entry must parse");
+    assert!(asset.sbom.is_none());
+    assert_eq!(serde_json::to_string(&asset).expect("serializes"), ASSET_JSON);
+}
+
+#[test]
+fn an_asset_with_an_sbom_reference_parses_in_both_forms() {
+    let with = |sbom: &str| ASSET_JSON.replace('}', &format!(r#","sbom":{sbom}}}"#));
+
+    let bare: PlanAssetEntry = serde_json::from_str(&with(r#""https://example.com/tool.cdx.json""#)).expect("url form");
+    assert_eq!(
+        bare.sbom.as_ref().map(|sbom| sbom.url()),
+        Some("https://example.com/tool.cdx.json")
+    );
+
+    let verified: PlanAssetEntry =
+        serde_json::from_str(&with(r#"{"url":"https://example.com/t.cdx.json","sha256":"ab"}"#)).expect("object form");
+    assert_eq!(verified.sbom.as_ref().and_then(|sbom| sbom.digest()), Some("ab"));
+}
+
+#[test]
+fn build_version_entries_carries_the_resolved_sbom_and_omits_it_when_none() {
+    use crate::filter::ResolvedVersion;
+    use crate::resolver::asset_resolution::ResolvedPlatformAsset;
+    use ocx_mirror_source::url_index::SbomRef;
+
+    let asset = |sbom: Option<SbomRef>| ResolvedPlatformAsset {
+        platform: "linux/amd64".parse().unwrap(),
+        asset_name: "t.tar.gz".to_string(),
+        url: url::Url::parse("https://example.com/t.tar.gz").unwrap(),
+        digest: None,
+        sbom,
+    };
+    let version = |sbom| ResolvedVersion {
+        version: "1.0.0".to_string(),
+        normalized_version: "1.0.0".to_string(),
+        variant: None,
+        platforms: vec![asset(sbom)],
+        is_prerelease: false,
+    };
+
+    let with = build_version_entries(&[version(Some(SbomRef::Url("https://x/b.json".into())))], &[], 0);
+    assert_eq!(
+        with[0].assets[0].sbom.as_ref().map(SbomRef::url),
+        Some("https://x/b.json")
+    );
+    let without = build_version_entries(&[version(None)], &[], 0);
+    assert!(!serde_json::to_string(&without[0].assets[0]).unwrap().contains("sbom"));
 }

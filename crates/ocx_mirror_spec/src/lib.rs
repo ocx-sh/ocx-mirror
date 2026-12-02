@@ -36,6 +36,7 @@ mod platforms_config;
 mod prescan;
 mod python_config;
 pub mod registry;
+mod sbom_config;
 mod sign_config;
 mod source;
 mod strip_components_config;
@@ -88,9 +89,12 @@ pub use python_config::{LockOptions, PythonConfig};
 // `RegistrySpec` lands in the tier `MirrorSpec` already occupies, which is
 // what makes `tests/registry_spec_validation.rs` reachable without touching
 // the root's `lib.rs` (C-008). Its children ride along so the pipeline can name them.
-pub use registry::{OnError, RegistryConcurrency, RegistrySource, RegistrySpec};
+pub use registry::{
+    IndexCopy, IndexSignature, OnError, RegistryConcurrency, RegistrySource, RegistrySpec, ResignConfig,
+};
 // `sign:` — the mirror's own signing identity (D1). `validate_sign_config`
 // rides along through the existing `pub(crate) use validate::*;` glob below.
+pub use sbom_config::{SbomAssets, SbomConfig};
 pub use sign_config::{KeyConfig, KeyFullConfig, KeylessConfig, Ref, SignConfig};
 pub use source::{GeneratorConfig, Source, URL_REWRITE_ENV, UrlIndexMode, UrlIndexSource, UrlIndexVersion, UrlRewrite};
 pub use strip_components_config::StripComponentsConfig;
@@ -272,6 +276,12 @@ pub struct MirrorSpec {
     #[serde(default)]
     pub sign: Option<SignConfig>,
 
+    /// Opt-in SBOM production. Presence selects it; `sbom: {}` selects the
+    /// minimal generator alone. Needs `sign:`, which attests every SBOM. See
+    /// [`SbomConfig`].
+    #[serde(default)]
+    pub sbom: Option<SbomConfig>,
+
     /// OCI annotations written onto the image index of every published tag,
     /// on top of the ones auto-detected from the CI environment
     /// (`org.opencontainers.image.source` and `.revision`). A key given here
@@ -422,6 +432,18 @@ impl MirrorSpec {
         }
 
         self.cascade.validate(&mut errors);
+
+        if let Some(sbom) = &self.sbom {
+            let asset_patterns: Vec<String> = match self.assets.is_some() || self.variants.is_some() {
+                true => self
+                    .effective_variants()
+                    .iter()
+                    .flat_map(|v| v.assets.patterns.values().flatten().cloned())
+                    .collect(),
+                false => Vec::new(),
+            };
+            sbom.validate(self.sign.is_some(), &asset_patterns, &mut errors);
+        }
 
         if let Some(versions) = &self.versions {
             versions.validate(&mut errors);

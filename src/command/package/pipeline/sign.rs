@@ -19,8 +19,14 @@
 //! signed again — the rotation case. Both are exact matches, both must hold on
 //! one candidate, and `--force` outranks both.
 //!
-//! No generated workflow renders this command: it is an operator verb, run by
-//! hand or from the four-line job `docs/reference/cli.md` documents.
+//! The generated workflow's `backfill` job renders this command (dispatch mode
+//! `backfill`); it is also an operator verb, run by hand.
+//!
+//! A spec with `sbom:` also backfills SBOMs (C-012): per published platform
+//! manifest whose referrers hold no SBOM attestation, one is produced upstream
+//! first, then from `--sbom-dir`, then minimal, and attested against
+//! `repository@digest`. `--tags` narrows both passes. Without `sbom:` nothing
+//! below the signature pass runs and the report is byte-identical to before.
 //!
 //! # Errors
 //!
@@ -36,17 +42,30 @@
 //! - [`MirrorError::SignFailed`] carrying the **worst** classified child exit
 //!   among the failed rows (C-069). Every other row is still in the report.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ocx_console::{Cell, DataInterface};
+use ocx_oci::client::OciTransport;
 use ocx_package::publisher::Publisher;
 
 use crate::command::package::options::OutputFormat;
+use crate::command::package::sync::list_upstream_versions_in;
 use crate::error::MirrorError;
+use crate::normalizer;
 use crate::pipeline::ocx_cli::sign::resolve_sign_from_env;
-use crate::pipeline::sign_backfill::{Backfill, BatchReport, ItemStatus, SignFilter, SkipReason, plan_targets};
+use crate::pipeline::registry_copy::is_legal_oci_tag;
+use crate::pipeline::sbom::backfill::{
+    AttachAttester, SbomBackfillReport, SbomOutcome, SbomSubject, UpstreamSboms, backfill_sboms, list_existing,
+    plan_sboms, sbom_subjects,
+};
+use crate::pipeline::sign_backfill::{
+    Backfill, BatchEnvelope, BatchReport, ItemStatus, SignFilter, SkipReason, plan_targets, retain_tags, worst_exit,
+};
 use crate::pipeline::target_registry;
-use crate::spec;
+use crate::resolver;
+use crate::resolver::asset_resolution::AssetResolution;
+use crate::source::generator::GeneratorEnv;
+use crate::spec::{self, MirrorSpec, Source};
 
 /// `ocx-mirror package pipeline sign` subcommand.
 #[derive(clap::Parser)]
@@ -71,13 +90,33 @@ pub struct Sign {
     #[arg(long, value_name = "URL")]
     pub issuer: Option<String>,
 
+    /// Only these tags, comma separated; every tag the target holds when absent
+    #[arg(long, value_delimiter = ',', value_name = "TAG")]
+    pub tags: Vec<String>,
+
+    /// SBOMs the backfill `sbom` job wrote, `<tag>/<platform>.cdx.json`
+    #[arg(long, value_name = "DIR")]
+    pub sbom_dir: Option<PathBuf>,
+
     /// Output format
     #[arg(long, value_enum, default_value = "plain")]
     pub format: OutputFormat,
 }
 
+/// Refuse a `--tags` entry outside the OCI tag grammar: it reaches a registry
+/// reference and a directory name.
+fn validate_tags(tags: &[String]) -> Result<(), MirrorError> {
+    match tags.iter().find(|tag| !is_legal_oci_tag(tag)) {
+        Some(tag) => Err(MirrorError::SpecUsageError(format!(
+            "--tags: '{tag}' is not a valid OCI tag"
+        ))),
+        None => Ok(()),
+    }
+}
+
 impl Sign {
     pub async fn execute(&self, printer: &DataInterface) -> Result<(), MirrorError> {
+        validate_tags(&self.tags)?;
         let spec = spec::load_spec(&self.spec).await?;
 
         // Refused here rather than deep in the resolver so the message names
@@ -109,7 +148,18 @@ impl Sign {
         // report a green no-op run over a repository full of unsigned content.
         let tags = target_registry::list_target_tags(&publisher, &identifier).await?;
         let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-        let published = target_registry::fetch_signing_subjects(&publisher, &identifier, &tag_refs).await?;
+        let mut published = target_registry::fetch_signing_subjects(&publisher, &identifier, &tag_refs).await?;
+
+        // Before `--tags` narrows `published`: an SBOM's upstream is found by
+        // the full version tag, which a request for `1.2` leaves out.
+        let sboms = spec.sbom.is_some().then(|| sbom_subjects(&published, &self.tags));
+        if spec.sbom.is_none() && self.sbom_dir.is_some() {
+            log::warn!(
+                "--sbom-dir is ignored: {} carries no `sbom:` block",
+                self.spec.display()
+            );
+        }
+        retain_tags(&mut published, &self.tags);
 
         let (indexes, platforms) = plan_targets(&published);
 
@@ -136,13 +186,33 @@ impl Sign {
         .run(&indexes, &platforms)
         .await;
 
-        report_backfill(&report, self.format, printer);
+        let sbom_report = match (spec.sbom.as_ref(), sboms) {
+            (Some(_), Some(subjects)) => Some(
+                self.backfill_sbom_part(&spec, &resolved, transport.as_ref(), &publisher, &identifier, subjects)
+                    .await?,
+            ),
+            _ => None,
+        };
+
+        report_backfill(&report, sbom_report.as_ref(), self.format, printer);
         warn_if_cancelled(&report);
 
-        if report.exit_code() == ocx_exit::ExitCode::Success {
+        let codes: Vec<i32> = report
+            .items
+            .iter()
+            .filter_map(|item| item.error.as_ref().map(|error| error.exit))
+            .chain(sbom_report.iter().flat_map(SbomBackfillReport::failure_codes))
+            .collect();
+        let worst = worst_exit(&codes);
+        if worst == ocx_exit::ExitCode::Success {
             return Ok(());
         }
-        let summary = report.summary();
+        let mut summary = report.summary();
+        if let Some(sboms) = &sbom_report {
+            summary.failed += sboms.failure_codes().len();
+            summary.total += sboms.rows.len();
+        }
+        summary.exit_code = worst as u8;
         Err(MirrorError::SignFailed {
             // The batch's own identity: the repository, and how much of it
             // failed. Never a secret — a resolved ref reaches neither an argv
@@ -156,15 +226,169 @@ impl Sign {
     }
 }
 
+impl Sign {
+    /// List, plan and attest the missing SBOMs.
+    ///
+    /// The upstream lookup crawls the source, so it runs only when something is
+    /// missing: a converged repository costs registry reads and nothing else.
+    async fn backfill_sbom_part(
+        &self,
+        spec: &MirrorSpec,
+        resolved: &crate::pipeline::ocx_cli::sign::ResolvedSign,
+        transport: &dyn OciTransport,
+        publisher: &Publisher,
+        identifier: &ocx_oci::OciIdentifier,
+        mut subjects: Vec<SbomSubject>,
+    ) -> Result<SbomBackfillReport, MirrorError> {
+        let Some(config) = spec.sbom.as_ref() else {
+            return Ok(SbomBackfillReport::default());
+        };
+        list_existing(transport, &spec.target, &mut subjects).await?;
+        let plan = plan_sboms(&subjects, self.force);
+        let upstream = if plan.attest.is_empty() {
+            UpstreamSboms::new(&spec.build_timestamp)
+        } else {
+            upstream_sboms(spec, &self.spec).await?
+        };
+        let attester = AttachAttester {
+            config,
+            sign: resolved,
+            target: &spec.target,
+            publisher,
+            identifier,
+            sbom_dir: self.sbom_dir.clone(),
+        };
+        Ok(backfill_sboms(&plan, &upstream, self.dry_run, &attester).await)
+    }
+}
+
+/// The upstream SBOM of every (published tag, platform) the source still lists,
+/// resolved the way `pipeline plan` resolves it (C-003).
+///
+/// A failed crawl is an error, not an empty map: reading it as "nothing
+/// upstream" would attest a generated SBOM where the upstream has one, and a
+/// converged run never replaces it. A version no longer listed is simply absent
+/// and falls through to the next source; a version whose SBOM reference the
+/// resolver refuses is carried as refused and its rows fail. Env sources (`pylock`, `pypi`) have no
+/// per-platform asset and resolve nothing here.
+async fn upstream_sboms(spec: &MirrorSpec, spec_path: &Path) -> Result<UpstreamSboms, MirrorError> {
+    let mut found = UpstreamSboms::new(&spec.build_timestamp);
+    if matches!(spec.source, Source::Pylock { .. } | Source::Pypi { .. }) {
+        return Ok(found);
+    }
+    let spec_dir = spec_path.parent().unwrap_or(Path::new("."));
+    // The signing job holds the key and the OIDC token; a `generator:` is spec-pointed code.
+    let upstream_versions = list_upstream_versions_in(spec, spec_dir, GeneratorEnv::Isolated).await?;
+    let build_ts = normalizer::build_timestamp(&spec.build_timestamp);
+    let sbom_patterns = spec
+        .sbom
+        .as_ref()
+        .and_then(|sbom| sbom.assets.as_ref())
+        .map(|assets| assets.compiled())
+        .transpose()
+        .map_err(|error| MirrorError::SpecInvalid(vec![error]))?
+        .unwrap_or_default();
+
+    for variant in spec.effective_variants() {
+        let patterns = variant
+            .assets
+            .compiled()
+            .map_err(|error| MirrorError::SpecInvalid(vec![error]))?;
+        for version_info in &upstream_versions {
+            let AssetResolution::Resolved(platforms) = resolver::resolve_assets(version_info, &patterns) else {
+                continue;
+            };
+            let Ok(normalized) = normalizer::normalize_version(&version_info.version, &build_ts) else {
+                continue;
+            };
+            let mut platforms: Vec<_> = platforms
+                .into_iter()
+                .filter(|asset| spec.platform_applies(&version_info.version, &asset.platform.to_string()))
+                .collect();
+            if let Err(message) = resolver::resolve_sboms(version_info, &mut platforms, &sbom_patterns) {
+                // Fails this version only, as in `plan`: its backfill rows fail, not fall through.
+                log::error!("[{}] {}", spec.name, MirrorError::SbomAmbiguous(message.clone()));
+                found.refuse(tag_of(variant.name.as_deref(), normalized), message);
+                continue;
+            }
+            let tag = tag_of(variant.name.as_deref(), normalized);
+            for asset in platforms {
+                if let Some(sbom) = asset.sbom {
+                    found.insert((tag.clone(), asset.platform.to_string()), sbom);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn tag_of(variant: Option<&str>, normalized: String) -> String {
+    match variant {
+        Some(name) => format!("{name}-{normalized}"),
+        None => normalized,
+    }
+}
+
+/// The `--format json` document: the pinned envelope, plus the two SBOM
+/// counters only when the spec has `sbom:` (an absent field, not a zero, so a
+/// consumer of the old shape sees no change).
+#[derive(serde::Serialize)]
+struct SbomAwareEnvelope<'a> {
+    #[serde(flatten)]
+    base: BatchEnvelope<'a>,
+    sboms_attested: usize,
+    sboms_present: usize,
+}
+
+fn render_json(report: &BatchReport, sboms: Option<&SbomBackfillReport>) -> serde_json::Result<String> {
+    match sboms {
+        None => serde_json::to_string_pretty(&report.envelope()),
+        Some(sboms) => serde_json::to_string_pretty(&SbomAwareEnvelope {
+            base: report.envelope(),
+            sboms_attested: sboms.attested(),
+            sboms_present: sboms.present,
+        }),
+    }
+}
+
+/// One plain line per planned SBOM, and the counters.
+fn print_sboms(sboms: &SbomBackfillReport) {
+    for row in &sboms.rows {
+        let outcome = match &row.outcome {
+            SbomOutcome::Attested(source) => format!("attested ({source:?})").to_lowercase(),
+            SbomOutcome::WouldAttest => "would attest".to_string(),
+            SbomOutcome::Failed { exit } => format!("failed (exit {exit})"),
+        };
+        println!("sbom {} {} {}: {outcome}", row.tag, row.platform, row.digest);
+    }
+    let would = sboms
+        .rows
+        .iter()
+        .filter(|row| row.outcome == SbomOutcome::WouldAttest)
+        .count();
+    println!(
+        "{} sboms attested, {} present, {} would attest, {} failed",
+        sboms.attested(),
+        sboms.present,
+        would,
+        sboms.failure_codes().len()
+    );
+}
+
 /// Render the report — a table plus the summary line for
 /// [`OutputFormat::Plain`], the pinned envelope for [`OutputFormat::Json`].
 ///
 /// Under `--format json` stdout carries the envelope and nothing else
 /// (CLI-02): the per-row narration below is the *other* rendering, not a
 /// preamble to this one.
-fn report_backfill(report: &BatchReport, format: OutputFormat, printer: &DataInterface) {
+fn report_backfill(
+    report: &BatchReport,
+    sboms: Option<&SbomBackfillReport>,
+    format: OutputFormat,
+    printer: &DataInterface,
+) {
     match format {
-        OutputFormat::Json => match serde_json::to_string_pretty(&report.envelope()) {
+        OutputFormat::Json => match render_json(report, sboms) {
             Ok(json) => println!("{json}"),
             // Said, not swallowed: emitting nothing under `--format json` is
             // indistinguishable to a parser from a run that considered no
@@ -201,6 +425,9 @@ fn report_backfill(report: &BatchReport, format: OutputFormat, printer: &DataInt
                 "{} total, {} signed, {} skipped, {} failed",
                 summary.total, summary.succeeded, summary.skipped, summary.failed
             );
+            if let Some(sboms) = sboms {
+                print_sboms(sboms);
+            }
         }
     }
 }
@@ -255,3 +482,7 @@ fn detail(item: &crate::pipeline::sign_backfill::ItemReport) -> String {
         None => item.subject.clone(),
     }
 }
+
+#[cfg(test)]
+#[path = "sign/tests.rs"]
+mod tests;

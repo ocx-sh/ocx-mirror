@@ -61,6 +61,8 @@ pub async fn list_versions(spec_dir: &Path, path: &str, app_name: &str) -> anyho
         assets: HashMap::new(),
         asset_digests: HashMap::new(),
         is_prerelease,
+        sboms: HashMap::new(),
+        sbom_default: None,
     }])
 }
 

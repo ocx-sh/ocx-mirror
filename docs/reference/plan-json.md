@@ -1,3 +1,5 @@
+<!-- doc_type: reference -->
+
 # plan.json
 
 `plan.json` is the forge-neutral contract `ocx-mirror package pipeline plan`
@@ -131,6 +133,7 @@ Generate the machine-readable schema for this document with
 | `asset_name` | string | Upstream file name — drives archive-type detection. |
 | `url` | string (URL) | Direct download URL, resolved by discover's single source crawl. |
 | `digest` | string | Publisher-declared `sha256:<hex>`. Absent when the source declared none. Defined by the sibling `verify:` work — see [`verify`](./mirror-yml.md#verify) for when it is checked. |
+| `sbom` | string \| object | The upstream SBOM resolved for this platform: a URL string, or `{url, sha256}`. Omitted when the spec has no [`sbom:`](./mirror-yml.md#sbom) block or the upstream publishes none for the platform. Additive within version 4, so a plan written before the field existed reads unchanged. |
 
 ### `legs.<platform key>`
 
@@ -271,4 +274,4 @@ directly.
 | 1 | Initial document: `schema_version`, `has_new`, `versions[]`, `target`, `ocx_mirror_rev`. |
 | 2 | `source_version`, `variant`, resolved `assets[]` and `pylock` per version entry — so `prepare --plan` consumes the discover crawl instead of re-crawling. |
 | 3 | The `metadata-drift` kind and the `has_drift` gate. |
-| 4 | `legs`, `versions_resolved`, and a per-asset `digest`. |
+| 4 | `legs`, `versions_resolved`, and a per-asset `digest`. The optional per-asset `sbom` was added within version 4, additively. |

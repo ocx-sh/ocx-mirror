@@ -123,6 +123,7 @@ pub async fn evaluate_junit(
             reason: "missing_junit".to_string(),
             failed_tests: vec![],
             job_url: job_url.clone(),
+            exit_code: None,
         };
         return VpDecision::Red {
             platform_failure: failure,
@@ -144,6 +145,7 @@ pub async fn evaluate_junit(
             reason: "test_failed".to_string(),
             failed_tests: platform_test_failures.clone(),
             job_url,
+            exit_code: None,
         };
         VpDecision::Red {
             platform_failure: failure,

@@ -260,3 +260,20 @@ async fn a_failed_create_carries_its_stderr() {
     assert!(rendered.contains("jre-25 not found"), "got: {rendered}");
     assert!(rendered.contains("79"), "and the exit status: {rendered}");
 }
+
+/// The child spawned here signs nothing, so the runner's ambient signing secrets stay out.
+#[cfg(unix)]
+#[test]
+fn create_never_hands_the_ambient_signing_secrets_to_its_child() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+    let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let _ = rt.block_on(create(&script, &[], Duration::from_secs(5)));
+    assert_eq!(
+        ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+        Some("token=[] password=[]"),
+        "a child that signs nothing must not inherit the runner's signing secrets",
+    );
+}

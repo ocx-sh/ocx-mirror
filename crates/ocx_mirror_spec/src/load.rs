@@ -90,6 +90,19 @@ pub async fn load_spec(spec_path: &Path) -> Result<MirrorSpec, MirrorError> {
     // cannot wait for the typed seat.
     refuse_raw_sign_shapes(&merged, spec_path)?;
 
+    // `Option<SbomConfig>` reads a null as absent, so the spec would publish no
+    // SBOM while saying it does. `extends:` has no null-unsets-a-key rule, so a
+    // null in the merged document is never "unset".
+    if merged
+        .as_mapping()
+        .and_then(|map| map.get("sbom"))
+        .is_some_and(serde_yaml_ng::Value::is_null)
+    {
+        return Err(MirrorError::SpecInvalid(vec![
+            "sbom: is empty; write `sbom: {}` for the minimal generator, or remove the key".to_string(),
+        ]));
+    }
+
     let spec: MirrorSpec = serde_yaml_ng::from_value(merged)
         .map_err(|e| MirrorError::SpecInvalid(vec![format!("YAML parse error: {e}")]))?;
 

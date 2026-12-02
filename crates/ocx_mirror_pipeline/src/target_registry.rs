@@ -148,6 +148,59 @@ pub async fn fetch_published_metadata(
     parse_metadata(&image.version, &image.platform, blob)
 }
 
+/// Config blobs above this are refused: package metadata is a few KiB.
+const MAX_METADATA_BLOB_BYTES: i64 = 1024 * 1024;
+
+/// What a published platform manifest records: its package metadata and the
+/// annotations the push stamped (the SBOM's build timestamp).
+#[derive(Debug)]
+pub struct PublishedRecord {
+    pub metadata: Metadata,
+    pub annotations: BTreeMap<String, String>,
+}
+
+/// Fetches the platform manifest at `manifest_digest` and the package metadata
+/// in its config blob, for an SBOM backfill that must name the package's OCX
+/// dependencies as the push did.
+///
+/// # Errors
+///
+/// [`MirrorError::TargetError`] naming `label` for every failure — an absent,
+/// oversized or unparseable record must not read as "no dependencies".
+pub async fn fetch_published_record(
+    publisher: &Publisher,
+    identifier: &OciIdentifier,
+    label: &str,
+    manifest_digest: &Digest,
+) -> Result<PublishedRecord, MirrorError> {
+    let failed =
+        |what: &str, error: &dyn std::fmt::Display| MirrorError::TargetError(format!("{label}: {what}: {error}"));
+    let manifest = publisher
+        .client()
+        .pull_manifest(&pinned(identifier, manifest_digest.clone())?)
+        .await
+        .map_err(|error| failed("cannot fetch the manifest", &error))?;
+    if manifest.config.size > MAX_METADATA_BLOB_BYTES {
+        return Err(failed(
+            "metadata blob",
+            &format!("larger than {MAX_METADATA_BLOB_BYTES} bytes"),
+        ));
+    }
+    let config_digest = Digest::try_from(&manifest.config.digest)
+        .map_err(|error| failed("config descriptor has an unusable digest", &error))?;
+    let blob = publisher
+        .client()
+        .pull_blob(&pinned(identifier, config_digest)?)
+        .await
+        .map_err(|error| failed("cannot fetch the metadata blob", &error))?;
+    let metadata =
+        serde_json::from_slice(&blob).map_err(|error| failed("published metadata does not parse", &error))?;
+    Ok(PublishedRecord {
+        metadata,
+        annotations: manifest.annotations.unwrap_or_default(),
+    })
+}
+
 /// Pins `identifier` to a blob/manifest digest.
 ///
 /// The tag is dropped first: an identifier carrying both would address the

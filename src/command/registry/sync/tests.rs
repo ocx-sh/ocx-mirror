@@ -54,6 +54,7 @@ fn every_flag_is_off_by_default() {
     assert!(!sync.options.dry_run);
     assert!(!sync.options.fail_fast);
     assert!(!sync.options.repair_catalog);
+    assert_eq!(sync.options.adopt_served_index, None, "adoption is never implied");
     assert_eq!(sync.options.cache_dir, None);
     assert_eq!(
         sync.options.format,
@@ -113,17 +114,22 @@ fn report(outcomes: &[(&str, PackageOutcome, Option<&str>)]) -> RegistrySyncRepo
                     name: (*name).to_string(),
                     outcome: *outcome,
                     detail: detail.map(str::to_string),
+                    tags_skipped: 0,
                     signatures: SignatureCounts::default(),
+                    resign: Default::default(),
                 })
                 .collect(),
+            index: Default::default(),
         }],
         counters: RunCounters {
             total: outcomes.len(),
             copied: outcomes.len() - failed,
             skipped: 0,
             failed,
+            excluded: 0,
         },
         estimated_bytes: None,
+        first_package_error: None,
     }
 }
 
@@ -163,6 +169,31 @@ fn a_run_with_per_package_failures_names_each_one_and_exits_one() {
 }
 
 #[test]
+fn fail_fast_exits_with_the_failed_packages_own_code_and_continue_with_one() {
+    // The report rows carry only code and slug; the error that stopped the run
+    // travels beside them and decides the exit under fail-fast.
+    let stopped = || {
+        let mut report = report(&[("ocx.sh/pkg", PackageOutcome::Failed, Some("publisher mismatch"))]);
+        report.first_package_error = Some(MirrorError::ResignPublisherMismatch("publisher mismatch".into()));
+        report
+    };
+
+    let error = super::run_error(&mut stopped(), true).expect("the run failed");
+    assert!(matches!(error, MirrorError::ResignPublisherMismatch(_)), "{error:?}");
+    assert_eq!(error.kind_exit_code() as u8, 78);
+
+    let error = super::run_error(&mut stopped(), false).expect("the run failed");
+    assert!(matches!(error, MirrorError::ExecutionFailed(_)), "{error:?}");
+    assert_eq!(error.kind_exit_code() as u8, 1);
+
+    // A slugless failure has no code of its own: 1 under fail-fast too.
+    let mut slugless = report(&[("ocx.sh/pkg", PackageOutcome::Failed, Some("digest mismatch"))]);
+    let error = super::run_error(&mut slugless, true).expect("the run failed");
+    assert!(matches!(error, MirrorError::ExecutionFailed(_)), "{error:?}");
+    assert!(super::run_error(&mut report(&[]), true).is_none());
+}
+
+#[test]
 fn a_counted_failure_with_no_package_row_still_carries_a_message() {
     // The counter decides the exit code, the rows decide the wording, and they
     // can disagree. `ExecutionFailed(vec![])` would exit 1 printing the header
@@ -198,6 +229,45 @@ async fn a_whole_run_abort_keeps_its_own_exit_code() {
 
     assert!(matches!(error, MirrorError::SpecNotFound(_)), "got {error:?}");
     assert_eq!(error.kind_exit_code(), ocx_exit::ExitCode::NotFound);
+}
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn adopt_served_index_takes_an_optional_digest_after_an_equals_sign() {
+    let bare = parse(&["ocx-mirror", "registry", "sync", "--adopt-served-index"]);
+    assert_eq!(bare.options.adopt_served_index, Some(vec![]));
+
+    let named = format!("--adopt-served-index={DIGEST}");
+    let sync = parse(&["ocx-mirror", "registry", "sync", &named, &named]);
+    assert_eq!(
+        sync.options.adopt_served_index,
+        Some(vec![DIGEST.to_string(), DIGEST.to_string()])
+    );
+
+    // `require_equals`: a following word is the spec path, never the digest.
+    let sync = parse(&[
+        "ocx-mirror",
+        "registry",
+        "sync",
+        "--adopt-served-index",
+        "corp/registry.yml",
+    ]);
+    assert_eq!(sync.options.adopt_served_index, Some(vec![]));
+    assert_eq!(sync.spec, std::path::Path::new("corp/registry.yml"));
+}
+
+#[test]
+fn adopt_served_index_refuses_a_malformed_digest_and_repair_catalog() {
+    for arguments in [
+        vec!["--adopt-served-index=sha256:abc"],
+        vec!["--adopt-served-index=registry.yml"],
+        vec!["--adopt-served-index", "--repair-catalog"],
+    ] {
+        let mut argv = vec!["ocx-mirror", "registry", "sync"];
+        argv.extend(arguments.iter().copied());
+        assert!(Harness::try_parse_from(&argv).is_err(), "{arguments:?} must not parse");
+    }
 }
 
 #[test]

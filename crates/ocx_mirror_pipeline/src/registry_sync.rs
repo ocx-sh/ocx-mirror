@@ -3,32 +3,32 @@
 
 //! The orchestrator: bootstrap → whole-run pre-flight → per-source copy.
 //!
-//! Every module below this one is a decision in isolation; this file is the
-//! order they run in, and the order **is** the contract. Contracts C-040 and
-//! C-044 of `plan_registry_mirror_sync.md`.
+//! Every module below is a decision in isolation; this file is the order they
+//! run in, and the order **is** the contract (C-040, C-044 of
+//! `plan_registry_mirror_sync.md`).
 //!
 //! # The three phases, and why the split is load-bearing
 //!
-//! **Phase 0** creates `output:` before any cache path is derived. C-037 and
-//! C-038 canonicalize that directory, and `std::fs::canonicalize` needs it to
-//! exist; `IndexStore`'s writers create it lazily, long after
-//! `with_locks_root` has to be computed. Without the `create_dir_all` the
-//! *first* sync against a fresh destination fails having done nothing.
+//! **Phase 0** creates `output:` before any cache path is derived: C-037 and
+//! C-038 canonicalize it, `std::fs::canonicalize` needs it to exist, and
+//! `IndexStore`'s writers create it only after `with_locks_root` is computed.
+//! Without the `create_dir_all` the *first* sync against a fresh destination
+//! fails having done nothing.
 //!
 //! **Phase 1** pre-flights **every** source before a single byte is copied.
-//! Collision detection (C-015) is a whole-run property: folded into a
-//! per-source loop, source 1 would be fully mirrored — hours, gigabytes, roots
-//! written — before source 2's expansion revealed the clash. The same hoist
-//! makes C-018's [`MirrorError::IndexFormatUnsupported`] a whole-run gate,
-//! matching its own "writes nothing" contract.
+//! Collision detection (C-015) is a whole-run property: in a per-source loop,
+//! source 1 would be fully mirrored before source 2's expansion revealed the
+//! clash. The same hoist makes C-018's [`MirrorError::IndexFormatUnsupported`]
+//! a whole-run gate, matching its own "writes nothing" contract.
 //!
 //! **Phase 2** copies, per source in spec order, with up to
-//! `concurrency.max_packages` packages in flight (`buffer_unordered`, then the
-//! outcomes are re-sorted into spec order for the report). C-026's memory
-//! ceiling is `max_blobs × largest_blob` and it holds *regardless* of that
-//! package fan-out, because the one run-scoped `Arc<Semaphore>` this file owns
-//! gates every blob pull across every package and source — concurrent packages
-//! contend for the same permits rather than each getting their own.
+//! `concurrency.max_packages` packages in flight (`buffer_unordered`, outcomes
+//! re-sorted into spec order for the report). C-026's memory ceiling,
+//! `max_blobs × largest_blob`, holds *regardless* of that fan-out because the
+//! one run-scoped `Arc<Semaphore>` this file owns gates every blob pull across
+//! every package and source. A verbatim or mirror-signed source writes into a
+//! staging directory that [`serve::publish_source`] swaps in and records; a
+//! failure discards it.
 //!
 //! # The two error classes (C-040)
 //!
@@ -50,9 +50,15 @@
 
 pub mod cache;
 pub mod catalog;
+pub mod index_check;
 pub mod index_write;
 pub mod plan;
 pub mod report;
+pub mod resign;
+pub mod serve;
+pub mod served_index;
+pub mod stage;
+pub mod subset;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -63,14 +69,24 @@ use ocx_index::Index;
 use ocx_index::IndexStore;
 use ocx_index::{CatalogIndex, OciIndex, OciIndexConfig, serialize_root};
 use ocx_oci::{Algorithm, ClientBuilder, Digest, OciIdentifier, Reference};
+use ocx_util::fs::LockedFile;
 use tokio::sync::Semaphore;
 
 use self::plan::{PackageWork, PlannedDestination, SourcePlan};
-use self::report::{PackageOutcome, PackageReport, RegistrySyncReport, RunCounters, SourceReport};
+use self::report::{
+    PackageOutcome, PackageReport, RegistrySyncReport, ReportedFailure, RunCounters, ServedIndexReport,
+    SourceIndexReport, SourceReport, UpstreamIndexReport,
+};
+use self::serve::{ServedIndexPublish, VerbatimTree};
+use self::served_index::{ServedIndex, ServedIndexInputs, Verdict};
+use self::stage::{IndexPublishLog, OutputTarget};
+use self::subset::PlatformSubset;
+use crate::ocx_cli::index_sign::{IndexSigner, OcxIndexSigner};
+use crate::ocx_cli::sign::resolve_sign_from_env;
 use crate::options::RegistrySyncOptions;
 use crate::registry_copy::{self, CopyContext, CopyError, DESCRIPTION_TAG};
 use ocx_mirror_error::MirrorError;
-use ocx_mirror_spec::{OnError, RegistrySource, RegistrySpec};
+use ocx_mirror_spec::{IndexCopy, IndexSignature, OnError, RegistrySource, RegistrySpec};
 
 /// Run one `registry sync` (C-044).
 ///
@@ -102,9 +118,32 @@ pub async fn execute_registry_sync(
     options: &RegistrySyncOptions,
 ) -> Result<RegistrySyncReport, MirrorError> {
     // ── Phase 0 — bootstrap ─────────────────────────────────────────────────
-    let (cache_root, store) = bootstrap(spec, options).await?;
+    let bootstrapped = bootstrap(spec, options).await?;
+    let (store, cache_root) = (&bootstrapped.store, &bootstrapped.cache_root);
 
-    repair_catalogs(spec, options, &store).await?;
+    repair_catalogs(spec, options, store).await?;
+
+    // A swap an earlier run left half done is completed or rolled back before
+    // anything reads the served tree. A dry run writes nothing, so it only
+    // says what it leaves.
+    for source in &spec.sources {
+        let as_name = source.as_name();
+        if options.dry_run {
+            if stage::interrupted_swap_pending(&spec.output, as_name).await? {
+                tracing::info!(
+                    "--dry-run: source '{as_name}' has a swap marker or a staging directory an earlier run left; a \
+                     real run completes or removes it first"
+                );
+            }
+        } else {
+            stage::recover_interrupted_swap(&spec.output, as_name).await?;
+        }
+    }
+    // After the recovery, so a half-done swap is settled before its catalog is
+    // read; and instead of the copy, so the act never contacts a registry or signs.
+    if options.adopt_served_index.is_some() {
+        return adopt_served_indexes(spec, options, &bootstrapped).await;
+    }
 
     // ── Phase 1 — pre-flight, over ALL sources ──────────────────────────────
     //
@@ -119,7 +158,7 @@ pub async fn execute_registry_sync(
             spec.sources.len(),
             source.as_name()
         );
-        sources.push(prepare_source(spec, source, &store, &cache_root).await?);
+        sources.push(prepare_source(spec, source, store, cache_root).await?);
     }
 
     // Over the union, including sources that short-circuited: a short-circuited
@@ -132,7 +171,7 @@ pub async fn execute_registry_sync(
     ocx_mirror_spec::destination::detect_collisions(&expansions)?;
 
     // ── Phase 2 — copy, per source in spec order ────────────────────────────
-    copy_sources(spec, options, &sources, &store).await
+    copy_sources(spec, options, sources, &bootstrapped).await
 }
 
 /// Phase 0 (C-044): make `output:` exist, then derive everything keyed on it.
@@ -145,15 +184,15 @@ pub async fn execute_registry_sync(
 /// sync against a fresh destination fails having done nothing at all, and only
 /// a test that supplies a genuinely absent `output:` catches it.
 ///
-/// Returns the cache root alongside the store because phase 1 needs it for
-/// [`cache::digest_file`], and deriving it twice invites the two call sites to
-/// disagree about `--cache-dir`.
+/// Returns the cache root and lock directory with the store: phase 1 needs the
+/// first for [`cache::digest_file`], a staged source builds a store over the
+/// second, and deriving either twice invites disagreement about `--cache-dir`.
 ///
 /// # Errors
 ///
 /// [`MirrorError::IndexWriteError`] (74) when the output directory cannot be
-/// created or canonicalized.
-async fn bootstrap(spec: &RegistrySpec, options: &RegistrySyncOptions) -> Result<(PathBuf, IndexStore), MirrorError> {
+/// created or canonicalized, or the run lock is not acquired.
+async fn bootstrap(spec: &RegistrySpec, options: &RegistrySyncOptions) -> Result<Bootstrapped, MirrorError> {
     tokio::fs::create_dir_all(&spec.output).await.map_err(|error| {
         MirrorError::IndexWriteError(format!(
             "cannot create the output directory '{}': {error}",
@@ -164,7 +203,54 @@ async fn bootstrap(spec: &RegistrySpec, options: &RegistrySyncOptions) -> Result
     let locks_dir = cache::locks_dir(&cache_root, &spec.output).await?;
     // `with_locks_root` is mandatory and forgetting it is silent — the default
     // puts the lock directory inside the tree the operator serves and commits.
-    Ok((cache_root, index_write::build_index_store(&spec.output, &locks_dir)))
+    let store = index_write::build_index_store(&spec.output, &locks_dir);
+    // Held by `Bootstrapped` for the whole run, so a second run against this
+    // output waits here, before it recovers, stages or reads anything.
+    let run_lock = acquire_run_lock(&locks_dir, ocx_index::SOURCE_LOCK_TIMEOUT).await?;
+    Ok(Bootstrapped {
+        cache_root,
+        locks_dir,
+        store,
+        _run_lock: run_lock,
+    })
+}
+
+/// The exclusive lock every run holds on its output tree, from before the
+/// start-of-run recovery to the end of the copy, a dry run included.
+///
+/// Without it two overlapping runs delete each other's live staging directory
+/// (recovery removes every `.<as>.stage-*`) and one signs a half-copied tree
+/// (CWE-362). The per-source locks the store takes cover one catalog write at a
+/// time, not a run. The file lives beside them in the lock directory, never in
+/// the served tree.
+///
+/// # Errors
+///
+/// [`MirrorError::IndexWriteError`] when the lock file cannot be created or
+/// another run still holds the lock after `timeout`.
+async fn acquire_run_lock(locks_dir: &Path, timeout: std::time::Duration) -> Result<LockedFile, MirrorError> {
+    let path = locks_dir.join("run.lock");
+    LockedFile::open_exclusive_with_timeout(&path, timeout)
+        .await
+        .map_err(|error| {
+            MirrorError::IndexWriteError(format!(
+                "cannot lock '{}' for this run, so another registry sync against the same output is probably still \
+                 running: {error}",
+                path.display()
+            ))
+        })
+}
+
+/// What phase 0 derives from `output:` and `--cache-dir`.
+#[derive(Debug)]
+struct Bootstrapped {
+    cache_root: PathBuf,
+    /// Where every store of this run keeps its locks, the staged ones included.
+    locks_dir: PathBuf,
+    /// The store over the served tree.
+    store: IndexStore,
+    /// The run lock; released when the run ends and this is dropped.
+    _run_lock: LockedFile,
 }
 
 /// `--repair-catalog`, over every source — **ahead of the pre-flight** (C-034).
@@ -194,7 +280,9 @@ async fn bootstrap(spec: &RegistrySpec, options: &RegistrySyncOptions) -> Result
 /// # Errors
 ///
 /// [`MirrorError::IndexWriteError`] (74) for a local filesystem failure while
-/// re-deriving a catalog.
+/// re-deriving a catalog; [`MirrorError::RepairSignedIndex`] (78) when a
+/// source's served tree holds a signed index or a source is `index_copy:
+/// verbatim`.
 async fn repair_catalogs(
     spec: &RegistrySpec,
     options: &RegistrySyncOptions,
@@ -209,6 +297,28 @@ async fn repair_catalogs(
         // found nothing to do.
         tracing::info!("--dry-run: not repairing any catalog, because a dry run writes nothing");
         return Ok(());
+    }
+
+    // Before any source is touched: regenerating a catalog under a signature
+    // leaves the signature over bytes that no longer exist, and a verbatim
+    // source's catalog is the upstream's own bytes, which a repair would
+    // replace with a derived one.
+    for source in &spec.sources {
+        let as_name = source.as_name();
+        if source.index_copy == IndexCopy::Verbatim {
+            return Err(MirrorError::RepairSignedIndex(format!(
+                "source '{as_name}' has 'index_copy: verbatim', so its catalog is the upstream's own bytes and \
+                 --repair-catalog would rewrite them; run the sync without --repair-catalog to copy the upstream \
+                 index again"
+            )));
+        }
+        if stage::served_index_signed(&spec.output, as_name).await? {
+            return Err(MirrorError::RepairSignedIndex(format!(
+                "source '{as_name}' serves a signed index (c/index.json.sigstore.json), and --repair-catalog would \
+                 rewrite the catalog the signature covers; run a sync with 'unsigned_index: true' to drop the \
+                 signature, then --repair-catalog, then sign again with 'index_sign:'"
+            )));
+        }
     }
 
     for source in &spec.sources {
@@ -242,6 +352,121 @@ async fn repair_catalogs(
     Ok(())
 }
 
+/// `--adopt-served-index`: record the `c/index.json` each mirror-signed source
+/// serves now as the mirror's own, so the next run's seed check accepts it.
+///
+/// Takes [`Bootstrapped`], so it runs under the run lock. Every source is
+/// decided before the first record is written, so a refusal writes nothing; the
+/// records are then written one by one, so a write failure can leave earlier
+/// sources adopted, and running the act again is safe (they are recognized).
+/// Never contacts a registry and never signs; a dry run writes nothing.
+///
+/// # Errors
+///
+/// [`MirrorError::AdoptServedIndexRefused`] (78) for a spec with nothing to
+/// adopt: no `index_sign`, or a verbatim source.
+/// [`MirrorError::ServedIndexUnrecognized`] (65) for a served tree that cannot be
+/// adopted as it is: a record naming another digest under the bare flag, a
+/// symlink or no catalog, or a named digest no source serves.
+/// [`MirrorError::IndexWriteError`] (74) for a local filesystem failure.
+async fn adopt_served_indexes(
+    spec: &RegistrySpec,
+    options: &RegistrySyncOptions,
+    bootstrapped: &Bootstrapped,
+) -> Result<RegistrySyncReport, MirrorError> {
+    use self::cache::Adoption;
+    use self::report::{AdoptionOutcome, ServedIndexAdoption};
+
+    let named = options.adopt_served_index.as_deref().unwrap_or_default();
+    if spec.index_sign.is_none() {
+        return Err(MirrorError::AdoptServedIndexRefused(
+            "the spec sets no 'index_sign:', so no source signs its served tree as a seed and there is nothing to \
+             adopt; nothing was written"
+                .to_owned(),
+        ));
+    }
+    let mut decided = Vec::with_capacity(spec.sources.len());
+    let mut refused = None;
+    for source in &spec.sources {
+        let as_name = source.as_name();
+        if source.index_copy == IndexCopy::Verbatim {
+            return Err(MirrorError::AdoptServedIndexRefused(format!(
+                "source '{as_name}' has 'index_copy: verbatim', so its index is replaced from the upstream's bytes on \
+                 every run and there is nothing to adopt; nothing was written"
+            )));
+        }
+        // The dry run skipped the recovery, so the tree it reads may be the one a
+        // real run swaps out first.
+        if options.dry_run && stage::interrupted_swap_pending(&spec.output, as_name).await? {
+            tracing::warn!(
+                "--dry-run: source '{as_name}' has a swap an earlier run left half done; a real run completes it \
+                 first, so the digest it adopts can differ from the one reported here"
+            );
+        }
+        let record_path = cache::served_catalog_file(&bootstrapped.cache_root, &spec.output, as_name).await?;
+        // Read once: these bytes are the ones hashed and recorded.
+        let Some(catalog) = stage::served_catalog_for_adoption(&spec.output, as_name).await? else {
+            decided.push((as_name, record_path, None, AdoptionOutcome::NothingServed));
+            continue;
+        };
+        let digest = cache::digest_of(&catalog);
+        let record = cache::read_served_catalog(&record_path).await?;
+        let outcome = match cache::adoption(&record, &digest, named) {
+            Adoption::AlreadyRecognized => AdoptionOutcome::AlreadyRecognized,
+            Adoption::NotNamed => AdoptionOutcome::NotNamed,
+            Adoption::Adopt if options.dry_run => AdoptionOutcome::WouldAdopt,
+            Adoption::Adopt => AdoptionOutcome::Adopted,
+            Adoption::Refuse(reason) => {
+                let subtree = stage::source_dir(&spec.output, as_name);
+                refused.get_or_insert(MirrorError::ServedIndexUnrecognized(format!(
+                    "source '{as_name}': the served index '{}' is not the one this mirror last published ({reason}; \
+                     '{}'), so the flag alone does not adopt it; nothing was written. Move '{}' out of '{}' and run \
+                     again to rebuild it from the upstream. {}",
+                    subtree.display(),
+                    record_path.display(),
+                    subtree.display(),
+                    spec.output.display(),
+                    stage::changed_tree_hint(&subtree, &digest, &record),
+                )));
+                AdoptionOutcome::AlreadyRecognized
+            }
+        };
+        decided.push((as_name, record_path, Some(digest), outcome));
+    }
+    // A named digest that matches nothing is a typo or a tree that changed since
+    // it was inspected; checked first because it may be the source refused above.
+    if let Some(unused) = named
+        .iter()
+        .find(|name| !decided.iter().any(|(_, _, digest, _)| digest.as_ref() == Some(*name)))
+    {
+        return Err(MirrorError::ServedIndexUnrecognized(format!(
+            "no source serves a catalog with digest {unused}: the served tree is not the one that was checked, so \
+             nothing was adopted and nothing was written"
+        )));
+    }
+    if let Some(error) = refused {
+        return Err(error);
+    }
+
+    let mut report = RegistrySyncReport::default();
+    for (as_name, record_path, digest, outcome) in decided {
+        if let (AdoptionOutcome::Adopted, Some(digest)) = (outcome, &digest) {
+            cache::record_served_catalog(&record_path, std::slice::from_ref(digest)).await?;
+            tracing::info!("source '{as_name}': adopted the served index {digest} as this mirror's own");
+        }
+        report.sources.push(SourceReport {
+            as_name: as_name.to_owned(),
+            short_circuited: false,
+            packages: Vec::new(),
+            index: SourceIndexReport {
+                served_index_adoption: Some(ServedIndexAdoption { outcome, digest }),
+                ..SourceIndexReport::default()
+            },
+        });
+    }
+    Ok(report)
+}
+
 /// One source after pre-flight — everything phase 2 needs, fetched once.
 struct PreparedSource<'spec> {
     source: &'spec RegistrySource,
@@ -249,14 +474,29 @@ struct PreparedSource<'spec> {
     /// The pre-flighted index-tree HTTP client (C-016). One per source: it
     /// carries that source's `trusted_hosts` exemptions.
     index_client: reqwest::Client,
-    /// Where this source's catalog digest is recorded on full success (C-038).
-    digest_path: PathBuf,
+    /// The catalog as fetched, byte for byte: what verbatim mode serves.
+    catalog_bytes: Vec<u8>,
+    /// The upstream signature as fetched; `Some` iff the probe found one.
+    signature: Option<Vec<u8>>,
     /// The destination's own `c/index.json`, read **before** any write.
     ///
     /// Deliberately not re-read per package: `should_skip` consults one entry
     /// per package and each package is visited once, so the only entries this
     /// snapshot can be stale about are ones no later comparison reads.
     local_catalog: CatalogIndex,
+    /// The source catalog as fetched; the root check compares each root to it.
+    catalog: ocx_index::CatalogDocument,
+    /// What the upstream index check found. [`index_check::UpstreamIndex::UncheckedAbsent`]
+    /// while [`Self::check_failure`] is set, which phase 2 acts on first.
+    upstream: index_check::UpstreamIndex,
+    /// The source failure the check ended in (`enforce`, a rollback). Phase 2
+    /// takes it, so the failure is reported where every other source failure
+    /// is, after the pre-flight of every source has finished.
+    check_failure: Option<MirrorError>,
+    /// The effective check mode, `index_signature` with its default applied.
+    level: IndexSignature,
+    /// Where this source's index writes and publish record are observed.
+    publish_log: IndexPublishLog,
 }
 
 /// Phase 1 for one source: client → `config.json` → catalog → plan (C-044).
@@ -285,6 +525,37 @@ async fn prepare_source<'spec>(
     // `CatalogDocument` would change the digest of an unchanged source.
     let catalog_digest = Algorithm::Sha256.hash(&catalog_bytes).to_string();
 
+    // The signature probe and the check ride on the catalog just fetched, and
+    // both precede every write and the short-circuit.
+    let probe = index_check::probe_signature(&index_client, &source.index).await;
+    let level = index_check::effective_mode(source);
+    let upstream = index_check::check_source(&index_check::IndexCheckInput {
+        source,
+        as_name,
+        catalog_bytes: &catalog_bytes,
+        probe: &probe,
+        cache_root,
+        output: &spec.output,
+        now: chrono::Utc::now(),
+    })
+    .await;
+    let (upstream, check_failure) = match upstream {
+        Ok(upstream) => (upstream, None),
+        Err(error) => (index_check::UpstreamIndex::UncheckedAbsent, Some(error)),
+    };
+    // Part of the short-circuit key, so a changed mode or a re-signed upstream
+    // is never short-circuited past; empty for today's spec shape.
+    let signing = served_index::signing_fingerprint(
+        spec,
+        source,
+        level,
+        match &probe {
+            index_check::SignatureProbe::Present(bytes) => Some(bytes.as_slice()),
+            _ => None,
+        },
+    );
+    let short_circuit_key = plan::short_circuit_key(&catalog_digest, &signing);
+
     let digest_path = cache::digest_file(cache_root, &spec.output, as_name).await?;
     let recorded_digest = cache::read_recorded_digest(&digest_path).await?;
     let local_catalog = store
@@ -302,7 +573,7 @@ async fn prepare_source<'spec>(
         source,
         as_name,
         &catalog_document.packages,
-        &catalog_digest,
+        &short_circuit_key,
         recorded_digest.as_deref(),
         &local_catalog,
     )?;
@@ -311,8 +582,17 @@ async fn prepare_source<'spec>(
         source,
         plan,
         index_client,
-        digest_path,
+        catalog_bytes,
+        signature: match probe {
+            index_check::SignatureProbe::Present(bytes) => Some(bytes),
+            _ => None,
+        },
         local_catalog,
+        catalog: catalog_document,
+        upstream,
+        check_failure,
+        level,
+        publish_log: IndexPublishLog::default(),
     })
 }
 
@@ -322,8 +602,8 @@ async fn prepare_source<'spec>(
 async fn copy_sources(
     spec: &RegistrySpec,
     options: &RegistrySyncOptions,
-    sources: &[PreparedSource<'_>],
-    store: &IndexStore,
+    mut sources: Vec<PreparedSource<'_>>,
+    bootstrapped: &Bootstrapped,
 ) -> Result<RegistrySyncReport, MirrorError> {
     // Run-scoped, all three. The semaphore because C-026's memory ceiling is
     // `max_blobs × largest_blob` only while one pool covers the whole run;
@@ -334,6 +614,7 @@ async fn copy_sources(
     let mounted_from = Arc::default();
     let mount_warnings = Arc::default();
     let carried_referrers = Arc::default();
+    let accepted_writes = Arc::default();
     // One credential resolver for the run: clones share the `Arc<RwLock>` cache
     // (`ensure_source_auth`), so a physical host resolved once is not resolved
     // again by a later package naming the same host.
@@ -347,20 +628,131 @@ async fn copy_sources(
     // and there is no flag that turns `fail_fast:` back off.
     let fail_fast = options.fail_fast || spec.on_error == OnError::FailFast;
 
+    // Resolved at the first source that serves a mirror-signed index, so a run
+    // that publishes none needs no signing material.
+    let mut signer: Option<OcxIndexSigner> = None;
+
     let mut report = RegistrySyncReport::default();
     let mut missing: Vec<(Digest, u64)> = Vec::new();
 
-    'sources: for prepared in sources {
+    'sources: for prepared in &mut sources {
+        let check_failure = prepared.check_failure.take();
+        let prepared: &PreparedSource<'_> = prepared;
         let mut source_report = SourceReport {
             as_name: prepared.plan.as_name.clone(),
             short_circuited: prepared.plan.short_circuited,
             packages: Vec::new(),
+            index: SourceIndexReport::default(),
         };
-        if prepared.plan.short_circuited {
+
+        // The decision precedes the short-circuit, and precedes every write: a
+        // source that fails or is refused here leaves the registry and the
+        // served tree as they were, whether or not its catalog changed.
+        // `--dry-run` decides too, because a dry run that hides the failure a
+        // real run would hit is worthless.
+        let as_name = prepared.plan.as_name.as_str();
+        // A source failure follows the package rule: fail-fast ends the run
+        // with the source's own code, otherwise the source is reported failed
+        // and the run goes on.
+        if let Some(error) = check_failure {
+            // A failure without a slug is not a verdict about the source's
+            // index (a filesystem error reading the publish record), so it
+            // aborts the run like any other local failure.
+            if error.slug().is_none() {
+                return Err(error);
+            }
+            tracing::error!("source '{as_name}' failed its index check: {error}");
+            source_report.index = refused_source_report(failed_check_report(&error), &error);
             report.sources.push(source_report);
+            // Fail-fast ends the run here, but through the report: it keeps the
+            // error for the exit code, as a failed package does.
+            if fail_fast {
+                report.first_package_error.get_or_insert(error);
+                break 'sources;
+            }
             continue;
         }
-
+        source_report.index.upstream_index = Some(upstream_report(&prepared.upstream));
+        let served_signed = stage::served_index_signed(&spec.output, as_name).await?;
+        let served_inputs = ServedIndexInputs::for_source(
+            spec,
+            prepared.source,
+            Verdict::from(&prepared.upstream),
+            prepared.level,
+            served_signed,
+        );
+        let mut served = served_index::decide(&served_inputs);
+        if let ServedIndex::Refused(refusal) = served {
+            let error = refusal.into_error(as_name, &served_inputs);
+            tracing::error!("source '{as_name}' refused: {error}");
+            source_report.index = refused_source_report(Some(upstream_report(&prepared.upstream)), &error);
+            report.sources.push(source_report);
+            if fail_fast {
+                report.first_package_error.get_or_insert(error);
+                break 'sources;
+            }
+            continue;
+        }
+        // A mirror-signed source whose signature is missing or nears its end is
+        // signed again even when nothing upstream changed, and so is a verbatim
+        // source whose served tree lacks the signature the upstream carries; a
+        // source in today's spec shape never asks.
+        if prepared.plan.short_circuited {
+            let signature_usable = served_signed && stage::served_signature_usable(&spec.output, as_name).await;
+            let signature_missing = served_signature_missing(served, signature_usable, prepared.signature.is_some());
+            if signature_missing && served_signed {
+                tracing::warn!(
+                    "source '{as_name}': the served signature c/index.json.sigstore.json is not a readable \
+                     signature bundle; signing the index again"
+                );
+            }
+            let renew = signature_missing
+                || (served == ServedIndex::MirrorSigned
+                    && stage::renewal_due(&spec.output, as_name, chrono::Utc::now(), spec.index_expires_in_days())
+                        .await?);
+            if renew {
+                tracing::info!(
+                    "source '{as_name}': nothing changed upstream, writing the index again because its served \
+                     signature is missing or lapses soon"
+                );
+                source_report.short_circuited = false;
+            } else {
+                source_report.index.served_index = Some(ServedIndexReport::Unchanged);
+                let mut stop_run = false;
+                // A short-circuit skips the copy phase, so an `include` / `exclude` that now leaves no package
+                // must still fail the subset source here; a source without `tags` / `platforms` gets `None`.
+                if prepared.plan.work.is_empty()
+                    && !options.dry_run
+                    && let Some(error) = subset::source_selects_nothing(prepared.source, as_name, [])
+                {
+                    source_report.index.failure = ReportedFailure::of(&error);
+                    source_report.index.failure_detail = Some(error.to_string());
+                    tracing::error!("source '{as_name}': {error}");
+                    if fail_fast {
+                        report.first_package_error.get_or_insert(error);
+                        stop_run = true;
+                    }
+                }
+                report.sources.push(source_report);
+                if stop_run {
+                    break 'sources;
+                }
+                continue;
+            }
+        }
+        if served == ServedIndex::DerivedUnsignedUnreachable {
+            tracing::warn!(
+                "source '{as_name}': the signature of the upstream index could not be fetched, so whether it is \
+                 signed is unknown; syncing as before"
+            );
+        }
+        // Ahead of anything this source writes or stages, so material that
+        // cannot be read ends the run before it touches the tree. A dry run
+        // resolves it too, to say what a real run would hit, and signs nothing.
+        resolve_index_signer(spec, served, &mut signer)?;
+        // Built ahead of anything the source's run writes or stages: past the
+        // stage only the copy block below can abort, and it discards the stage
+        // on its way out.
         let context = CopyContext {
             source_index: source_read_seam(&prepared.source.trusted_hosts),
             source_client: registry_copy::build_source_client(prepared.source).await?,
@@ -383,6 +775,58 @@ async fn copy_sources(
             // reach the same verdict, and the extra request is one per source.
             referrer_destination: tokio::sync::OnceCell::new(),
             carried_referrers: Arc::clone(&carried_referrers),
+            accepted_writes: Arc::clone(&accepted_writes),
+        };
+
+        // No window serves a new catalog beside an old signature.
+        let signature_removed = served_signed
+            && matches!(
+                served,
+                ServedIndex::DerivedUnsigned | ServedIndex::DerivedUnsignedUnreachable
+            )
+            && !options.dry_run;
+        if signature_removed {
+            stage::remove_stale_signature(&spec.output, as_name).await?;
+        }
+
+        // A dry run writes nothing, so it never stages; it only says whether a
+        // real run would refuse the served tree as a seed.
+        let seed_guard = stage::seed_guard(&served, &bootstrapped.cache_root, &spec.output, as_name).await?;
+        let staged = if options.dry_run {
+            match &seed_guard {
+                Some(guard) => {
+                    stage::check_served_seed(&spec.output, as_name, guard).map(|()| (OutputTarget::InPlace, None))
+                }
+                None => Ok((OutputTarget::InPlace, None)),
+            }
+        } else {
+            stage::output_target(&served, &spec.output, as_name, seed_guard).await
+        };
+        let (target, seed_digest) = match staged {
+            Ok(staged) => staged,
+            // A verdict on this source's served tree, like a refused index: the
+            // source fails and the run goes on unless it is fail-fast.
+            Err(error @ MirrorError::ServedIndexUnrecognized(_)) => {
+                tracing::error!("source '{as_name}' refused its served tree as a seed: {error}");
+                source_report.index = refused_source_report(Some(upstream_report(&prepared.upstream)), &error);
+                report.sources.push(source_report);
+                if fail_fast {
+                    report.first_package_error.get_or_insert(error);
+                    break 'sources;
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // A staged source writes its packages into the stage, through a store
+        // that shares this run's lock directory.
+        let staged_store;
+        let source_store = match &target {
+            OutputTarget::InPlace => &bootstrapped.store,
+            OutputTarget::Staging(_) => {
+                staged_store = index_write::build_index_store(target.write_root(&spec.output), &bootstrapped.locks_dir);
+                &staged_store
+            }
         };
 
         let mut source_failed = false;
@@ -393,88 +837,212 @@ async fn copy_sources(
         // sequential path rather than being checked inside a concurrent one.
         let width = if fail_fast { 1 } else { spec.concurrency.max_packages };
 
-        let mut outcomes: Vec<PackageOutcomeRow> = Vec::new();
-        let mut stopped_early = false;
-        if width == 1 {
-            for (position, package) in prepared.plan.work.iter().enumerate() {
-                let row = copy_one_package(
-                    spec,
-                    options,
-                    prepared,
-                    package,
-                    store,
-                    &context,
-                    Progress {
-                        position,
-                        count: package_count,
-                    },
-                )
-                .await?;
-                let failed = matches!(row.step, PackageStep::Failed(_));
-                outcomes.push(row);
-                if failed && fail_fast {
-                    stopped_early = true;
-                    break;
-                }
-            }
-        } else {
-            // `buffer_unordered`, not `buffered`: `buffered` holds a slot for a
-            // package that finished but has not been yielded, so on the ordinary
-            // incremental sweep — where most packages short-circuit in one root
-            // fetch and a few copy for minutes — the finished skips pin the head
-            // slots and the effective width collapses toward 1, which is the one
-            // workload `max_packages` exists to speed up. Completion-order
-            // yielding is fine because the fold sorts on `position` below; a
-            // package's cost is round trips against two registries, and this
-            // moves no memory ceiling, because the blob pool above is run-scoped.
-            outcomes = futures::stream::iter(prepared.plan.work.iter().enumerate().map(|(position, package)| {
-                let context = &context;
-                async move {
-                    copy_one_package(
+        // One block, so every `?` of the copy leaves through the arm below,
+        // which discards the stage: no abort after the stage exists can leave
+        // it behind, and the served tree is as it was.
+        let copied: Result<(Vec<PackageOutcomeRow>, bool), MirrorError> = async {
+            let mut outcomes: Vec<PackageOutcomeRow> = Vec::new();
+            let mut stopped_early = false;
+            if width == 1 {
+                for (position, package) in prepared.plan.work.iter().enumerate() {
+                    let row = copy_one_package(
                         spec,
                         options,
                         prepared,
                         package,
-                        store,
-                        context,
+                        source_store,
+                        &context,
                         Progress {
                             position,
                             count: package_count,
                         },
                     )
-                    .await
+                    .await?;
+                    let failed = matches!(row.step, PackageStep::Failed(_));
+                    outcomes.push(row);
+                    if failed && fail_fast {
+                        stopped_early = true;
+                        break;
+                    }
                 }
-            }))
-            .buffer_unordered(width)
-            .try_collect()
-            .await?;
-            // Completion order → catalog order, so the report reads the way the
-            // catalog does regardless of which package finished first.
-            outcomes.sort_by_key(|row| row.position);
+            } else {
+                // `buffer_unordered`, not `buffered`: `buffered` holds a slot for a
+                // package that finished but has not been yielded, so on the ordinary
+                // incremental sweep — where most packages short-circuit in one root
+                // fetch and a few copy for minutes — the finished skips pin the head
+                // slots and the effective width collapses toward 1, which is the one
+                // workload `max_packages` exists to speed up. Completion-order
+                // yielding is fine because the fold sorts on `position` below; a
+                // package's cost is round trips against two registries, and this
+                // moves no memory ceiling, because the blob pool above is run-scoped.
+                outcomes = futures::stream::iter(prepared.plan.work.iter().enumerate().map(|(position, package)| {
+                    let context = &context;
+                    async move {
+                        copy_one_package(
+                            spec,
+                            options,
+                            prepared,
+                            package,
+                            source_store,
+                            context,
+                            Progress {
+                                position,
+                                count: package_count,
+                            },
+                        )
+                        .await
+                    }
+                }))
+                .buffer_unordered(width)
+                .try_collect()
+                .await?;
+                // Completion order → catalog order, so the report reads the way the
+                // catalog does regardless of which package finished first.
+                outcomes.sort_by_key(|row| row.position);
+            }
+            Ok((outcomes, stopped_early))
         }
+        .await;
+        let (outcomes, mut stopped_early) = match copied {
+            Ok(copied) => copied,
+            Err(error) => {
+                discard_stage(&target, &spec.output, as_name).await;
+                return Err(error);
+            }
+        };
 
-        for row in outcomes {
+        // Every root the copy fetched, for the verbatim tree: only a verbatim
+        // source's packages carry one.
+        let mut roots = BTreeMap::new();
+        for mut row in outcomes {
             source_failed |= matches!(row.step, PackageStep::Failed(_));
+            if let Some(root) = row.tally.root.take() {
+                roots.insert(row.name.clone(), root);
+            }
             missing.extend(row.tally.missing);
-            source_report
-                .packages
-                .push(package_report(&row.name, row.step, row.tally.stats));
+            // Catalog order, so under fail-fast it is the package that stopped the run.
+            if let Some(error) = row.tally.error.take() {
+                report.first_package_error.get_or_insert(error);
+            }
+            let mut package = package_report(&row.name, row.step, row.tally.stats);
+            package.resign = row.tally.resign;
+            package.tags_skipped = row.tally.tags_skipped;
+            source_report.packages.push(package);
         }
 
+        // Row 3's incomplete case is known only now, after the copy and before
+        // any index write.
+        if source_failed || stopped_early {
+            served = served_index::decide(&served_inputs.with_incomplete(true));
+        }
+        // A staged source that failed is discarded below, so its served tree
+        // is untouched; an in-place one wrote as it went.
+        source_report.index.served_index = Some(if source_failed && matches!(target, OutputTarget::Staging(_)) {
+            ServedIndexReport::Unchanged
+        } else {
+            served_report(served)
+        });
+        if served == ServedIndex::VerbatimIncomplete {
+            let failed = source_report
+                .packages
+                .iter()
+                .filter(|package| package.outcome == PackageOutcome::Failed)
+                .count();
+            let error = served_index::verbatim_incomplete_error(as_name, failed);
+            source_report.index.failure = ReportedFailure::of(&error);
+            source_report.index.failure_detail = Some(error.to_string());
+        }
+
+        // A subset that left every package of the source nothing publishes nothing:
+        // the stage is discarded below, and an in-place source has written no package
+        // (an empty package returns before `write_package`, and `publish_source`
+        // below does not run for a failed source). A dry run leaves the platform
+        // subset unevaluated, so it never gets here.
+        if !stopped_early && !options.dry_run {
+            let packages = source_report
+                .packages
+                .iter()
+                .map(|package| (package.outcome, package.resign.failure.map(|failure| failure.slug)));
+            if let Some(error) = subset::source_selects_nothing(prepared.source, as_name, packages) {
+                source_failed = true;
+                // The removal above is not undone: the tree now serves its catalog unsigned.
+                source_report.index.served_index = Some(if signature_removed {
+                    ServedIndexReport::DerivedUnsigned
+                } else {
+                    ServedIndexReport::Unchanged
+                });
+                source_report.index.failure = ReportedFailure::of(&error);
+                source_report.index.failure_detail = Some(error.to_string());
+                tracing::error!("source '{as_name}': {error}");
+                // The stop below discards the stage and pushes the report.
+                if fail_fast {
+                    report.first_package_error.get_or_insert(error);
+                    stopped_early = true;
+                }
+            }
+        }
+
+        // Nothing is published for a source with a failure, and a failure that
+        // stopped the run (`stopped_early`) is one of them.
+        if source_failed {
+            discard_stage(&target, &spec.output, as_name).await;
+        }
         if stopped_early {
             report.sources.push(source_report);
             break 'sources;
         }
 
         // C-039: the recorded digest means "a fully successful run mirrored
-        // this exact catalog", so a source with any failure leaves the previous
-        // value in place and the next run re-compares. Per source, not per run:
-        // a source that fully succeeded is fully mirrored whatever another
-        // source did, and `--dry-run` records nothing at all (C-043).
+        // this exact catalog", so a failed source records nothing and the next
+        // run re-compares. Per source, and never under `--dry-run` (C-043). The
+        // writer swaps a staged tree in and records once, after its last write
+        // (C-112).
         if !source_failed && !options.dry_run {
-            cache::record_digest(&prepared.digest_path, &prepared.plan.cache_record).await?;
+            let verbatim = (served == ServedIndex::Verbatim).then(|| VerbatimTree {
+                catalog: prepared.catalog_bytes.clone(),
+                signature: prepared.signature.clone(),
+                roots,
+            });
+            let published = serve::publish_source(&ServedIndexPublish {
+                as_name,
+                output: &spec.output,
+                cache_root: &bootstrapped.cache_root,
+                catalog_digest: &prepared.plan.cache_record,
+                served,
+                inputs: &served_inputs,
+                upstream: &prepared.upstream,
+                target: &target,
+                spec,
+                log: &prepared.publish_log,
+                source_registry: &prepared.source.registry,
+                signer: signer.as_ref().map(|signer| signer as &dyn IndexSigner),
+                verbatim: verbatim.as_ref(),
+                seed_digest,
+            })
+            .await;
+            if let Err(error) = published {
+                // The writer discarded the stage; a slugged failure is a
+                // verdict on this source's index. One without a slug (a local
+                // write, a signer that did not run) aborts, as the check's does:
+                // `has_failures` reads the slug, so a source failure without one
+                // would exit 0.
+                if error.slug().is_none() {
+                    return Err(error);
+                }
+                tracing::error!("source '{as_name}' could not publish its index: {error}");
+                source_report.index.served_index = Some(ServedIndexReport::Unchanged);
+                source_report.index.failure = ReportedFailure::of(&error);
+                source_report.index.failure_detail = Some(error.to_string());
+                if fail_fast {
+                    report.first_package_error.get_or_insert(error);
+                }
+            }
         }
         report.sources.push(source_report);
+        // Nothing after the source that failed is touched under fail-fast.
+        if fail_fast && report.first_package_error.is_some() {
+            break 'sources;
+        }
     }
 
     report.counters = counters(&report.sources);
@@ -517,6 +1085,16 @@ struct PackageTally {
     /// What the copy moved, including the three signature counters C-064
     /// carries all the way into both report renderings.
     stats: registry_copy::CopyStats,
+    /// Whether the package was re-signed, and its own failure class.
+    resign: report::ResignReport,
+    /// The upstream root as fetched and held to the catalog, kept only for a
+    /// verbatim source — whose index serves it byte for byte — and for every
+    /// such package, a skipped one included.
+    root: Option<Vec<u8>>,
+    /// The slugged failure behind [`PackageStep::Failed`], kept for the exit code.
+    error: Option<MirrorError>,
+    /// Tags `platforms:` skipped.
+    tags_skipped: usize,
 }
 
 /// One package's copy, with the progress line that announces it.
@@ -572,6 +1150,10 @@ enum PackageStep {
     Copied,
     /// Already at the destination with matching tag→digest pairs (C-032).
     Skipped,
+    /// The `tags:` or `platforms:` subset left the package no tag this run and
+    /// the upstream offers nothing near what `platforms:` names. Nothing was
+    /// written for it; the message says why.
+    Excluded(String),
     /// One or more aggregating failures; the message names each.
     Failed(String),
 }
@@ -616,6 +1198,22 @@ async fn sync_package(
 
     let (root_bytes, source_root) =
         catalog::fetch_source_root(&prepared.index_client, &source.index, &package.name).await?;
+    // The root is held to the catalog entry before anything else reads it. A
+    // failure with a slug is this package's, anything else aborts.
+    if let Err(error) = catalog::check_fetched_root(&catalog::RootCheck {
+        catalog: &prepared.catalog,
+        level: prepared.level,
+        package: &package.name,
+        root_bytes: &root_bytes,
+        today_shape: served_index::is_today_shape(spec, source),
+    }) {
+        return package_failure(error, tally);
+    }
+    // Ahead of the skip decision: a verbatim index serves the roots of the
+    // packages this run skipped as well.
+    if source.index_copy == IndexCopy::Verbatim {
+        tally.root = Some(root_bytes.clone());
+    }
     // C-017, before any registry request for this package.
     catalog::validate_root_host(&source_root, &source.trusted_hosts, &ocx_oci::ssrf::proxy_rules()).await?;
 
@@ -640,13 +1238,33 @@ async fn sync_package(
         }
     };
 
-    if index_write::should_skip(
-        &package.name,
-        &root_bytes,
-        &source_root,
-        local_root.as_ref(),
-        &prepared.local_catalog,
-    ) {
+    // Only the selected tags decide a skip, so a narrowed `tags:` does not
+    // re-copy forever and a widened one copies the new tags.
+    let selected_root = subset::selected_root(source, &source_root);
+    // A package mirrored before `resign:` was set, or one whose signing never finished, names
+    // only the upstream's publishers and would otherwise pass the skip: never re-signed.
+    let resign_done = spec.resign.as_ref().is_none_or(|resign| {
+        local_root
+            .as_ref()
+            .is_some_and(|read| resign::names_publisher(&read.bytes, &resign.publisher))
+    });
+    // shortcut: a `platforms:` source re-walks every run, because the local root names the subset's
+    // digests and the upstream's cannot be compared with them; the copy is idempotent and checks
+    // blob existence, so the cost is the registry reads, not a re-push. Upgrade: record the upstream
+    // content a subset was cut from.
+    // An empty selection is never "current": `should_skip` compares it with nothing and would pass,
+    // and the package must reach the empty-package verdict instead.
+    let current = source.platforms.is_none()
+        && !(source.tags.is_some() && selected_root.tags.is_empty())
+        && index_write::should_skip(
+            &package.name,
+            &root_bytes,
+            &selected_root,
+            local_root.as_ref(),
+            &prepared.local_catalog,
+            spec.resign.as_ref().map(|resign| &resign.publisher),
+        );
+    if resign_done && current {
         return Ok(PackageStep::Skipped);
     }
 
@@ -752,6 +1370,12 @@ async fn sync_package(
     let mut confirmed = BTreeSet::new();
     let mut objects: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
+    // Tags whose content is a platform-subset image index, tag -> its digest;
+    // the root is written pointing at these.
+    let mut replaced: BTreeMap<String, Digest> = BTreeMap::new();
+    // Upstream content already copied, -> the digest `objects` holds it under:
+    // its own, or the subset index's that replaced it.
+    let mut held: BTreeMap<Digest, Digest> = BTreeMap::new();
 
     let policy = if spec.publish_tags {
         registry_copy::TagPolicy::Publish
@@ -759,7 +1383,48 @@ async fn sync_package(
         registry_copy::TagPolicy::DigestOnly
     };
 
+    // Before any destination write: nothing is copied for a package whose
+    // upstream does not verify. A failure with a slug is the
+    // package's; anything else did not answer and aborts.
+    let resign_request = spec.resign.as_ref().map(|resign| resign::ResignRequest {
+        resign,
+        upstream: &prepared.upstream,
+        root_bytes: &root_bytes,
+        package: &package.name,
+        tags: &source_root.tags,
+        source,
+        source_registry: &source_registry,
+        source_repository: &source_repository,
+        destination_repository: &destination.physical_repository,
+        destination_registry: &spec.target.registry,
+        context,
+    });
+    let resign_plan = match &resign_request {
+        None => None,
+        Some(request) => match resign::verify_before_copy(request).await {
+            Ok(plan) => plan,
+            Err(error) => return package_failure(error, tally),
+        },
+    };
+
+    // Nothing to re-sign (no platform manifest to verify) leaves the root never naming the
+    // publisher, so `resign_done` can never turn true for it. A package otherwise current has
+    // nothing the mirror could sign: it is done, not re-copied every run.
+    if current && resign_request.is_some() && resign_plan.is_none() {
+        return Ok(PackageStep::Skipped);
+    }
+
+    // What `platforms:` leaves of each tag's image index for the copy to walk.
+    let platform_filter = subset::platform_filter(source)?;
+    // What the subset left out, for the verdict on a package it leaves nothing.
+    let mut unselected = 0usize;
+    let mut skipped_offered: Vec<ocx_oci::Platform> = Vec::new();
+
     for entry in registry_copy::tag_copy_plan(&source_root.tags) {
+        if !subset::is_selected(source, &entry.tag) {
+            unselected += 1;
+            continue;
+        }
         let source_reference =
             Reference::with_tag(source_registry.clone(), source_repository.clone(), entry.tag.clone());
         let destination_reference = policy.address(
@@ -769,9 +1434,31 @@ async fn sync_package(
             &entry.content,
         );
 
+        // Before the dry-run split, so an estimate leaves out what the copy
+        // would skip too.
+        match subset::skip_before_copy(source, &source_reference, &entry.content, context).await {
+            Ok(Some(skip)) => {
+                tracing::warn!("skipped {:?} tag {:?}: {}", package.name, entry.tag, skip.reason);
+                tally.tags_skipped += 1;
+                skipped_offered.extend(skip.offered);
+                continue;
+            }
+            Err(error) => {
+                failures.push(format!("tag {:?}: {error}", entry.tag));
+                continue;
+            }
+            Ok(None) => {}
+        }
+
         if options.dry_run {
-            match registry_copy::missing_descriptors(&source_reference, &destination_reference, &entry.content, context)
-                .await
+            match registry_copy::missing_descriptors_for(
+                &source_reference,
+                &destination_reference,
+                &entry.content,
+                context,
+                &platform_filter,
+            )
+            .await
             {
                 Ok(descriptors) => tally.missing.extend(descriptors),
                 Err(error) => failures.push(tag_failure(&entry.tag, error)?),
@@ -779,11 +1466,12 @@ async fn sync_package(
             continue;
         }
 
-        // `objects` holds one verified manifest body per distinct `content`
-        // digest, so a hit means an earlier tag of this package already brought
-        // every byte this one names over. All that is left is to point the tag
-        // at it — and under `DigestOnly` not even that.
-        if let Some(bytes) = objects.get(&entry.content) {
+        // `objects` holds one verified manifest body per distinct digest it was
+        // published under, so a hit means an earlier tag of this package already
+        // brought every byte this one names over. All that is left is to point
+        // the tag at it — and under `DigestOnly` not even that. A subset
+        // replaced the earlier tag's content, so this one's root points there too.
+        if let Some((digest, bytes)) = already_copied(&held, &objects, &entry.content) {
             let tagged = match policy {
                 registry_copy::TagPolicy::Publish => {
                     registry_copy::tag_manifest(&destination_reference, bytes, context).await
@@ -797,6 +1485,9 @@ async fn sync_package(
                         package.name,
                         entry.tag
                     );
+                    if *digest != entry.content {
+                        replaced.insert(entry.tag.clone(), digest.clone());
+                    }
                     confirmed.insert(entry.tag.clone());
                 }
                 Err(error) => failures.push(tag_failure(&entry.tag, error)?),
@@ -804,8 +1495,39 @@ async fn sync_package(
             continue;
         }
 
-        let copied =
-            registry_copy::copy_manifest_tree(&source_reference, &destination_reference, &entry.content, context).await;
+        let copied = registry_copy::copy_manifest_tree(
+            &source_reference,
+            &destination_reference,
+            &entry.content,
+            context,
+            &platform_filter,
+        )
+        .await;
+        // A platform subset replaces the tag's content with the image index it
+        // pushed, or drops the tag.
+        let upstream_content = entry.content.clone();
+        let (entry, copied) = match copied {
+            Ok((stats, bytes)) => {
+                match subset::subset_platforms(source, &entry, &bytes, &destination_reference, context).await {
+                    Ok(PlatformSubset::Unchanged) => (entry, Ok((stats, bytes))),
+                    Ok(PlatformSubset::Replaced { content, object }) => {
+                        replaced.insert(entry.tag.clone(), content.clone());
+                        (registry_copy::TagCopyPlan { content, ..entry }, Ok((stats, object)))
+                    }
+                    Ok(PlatformSubset::Skipped(skip)) => {
+                        tracing::warn!("skipped {:?} tag {:?}: {}", package.name, entry.tag, skip.reason);
+                        tally.tags_skipped += 1;
+                        skipped_offered.extend(skip.offered);
+                        continue;
+                    }
+                    Err(error) => {
+                        failures.push(format!("tag {:?}: {error}", entry.tag));
+                        continue;
+                    }
+                }
+            }
+            Err(error) => (entry, Err(error)),
+        };
         record_tag(
             &package.name,
             &entry,
@@ -815,12 +1537,42 @@ async fn sync_package(
             &mut failures,
             &mut tally.stats,
         )?;
+        // Only a tag that joined the confirmed set landed its content.
+        if confirmed.contains(&entry.tag) {
+            held.insert(upstream_content, entry.content.clone());
+        }
     }
 
     if options.dry_run {
         // C-043 writes nothing at all — no objects, no root, no catalog entry,
         // no cache digest.
         return Ok(finish(failures));
+    }
+
+    // The subset left the package no tag: nothing is signed, described or written
+    // for it, so a root an earlier run served stays as it is. A near miss is the
+    // filter's fault and fails the package; anything else is the operator's exclusion.
+    // A source that sets neither key mirrors a tagless package as it always did.
+    if confirmed.is_empty() && failures.is_empty() && (source.tags.is_some() || source.platforms.is_some()) {
+        return match subset::classify_empty(&package.name, source, &platform_filter, &skipped_offered, unselected) {
+            subset::EmptyPackage::NearMiss(error) => package_failure(error, tally),
+            subset::EmptyPackage::Excluded(reason) => Ok(PackageStep::Excluded(reason)),
+        };
+    }
+
+    // Sign the copy, then prove the signature verifies as
+    // `resign.publisher` before the root names that publisher.
+    if let (Some(request), Some(plan)) = (&resign_request, &resign_plan) {
+        // Only what a confirmed tag pushed: the plan covers every selected tag, and a
+        // tag the copy skipped or failed has nothing on the destination to sign.
+        let pushed = held
+            .values()
+            .filter_map(|digest| objects.get(digest).map(|bytes| (digest, bytes.as_slice())));
+        let confirmed_plan = resign::retain_confirmed(plan.clone(), pushed, &platform_filter);
+        match resign::sign_after_copy(request, &confirmed_plan).await {
+            Ok(outcome) => tally.resign.resigned = outcome.signed > 0,
+            Err(error) => return package_failure(error, tally),
+        }
     }
 
     if let Err(error) = registry_copy::copy_description(
@@ -852,6 +1604,14 @@ async fn sync_package(
             as_name,
             name: &package.name,
             pointer: destination.pointer.as_deref(),
+            log: &prepared.publish_log,
+            replaced: &replaced,
+            // Only a package that was verified and re-signed names the
+            // mirror's publisher.
+            resign_publisher: resign_plan
+                .as_ref()
+                .and(spec.resign.as_ref())
+                .map(|resign| &resign.publisher),
         },
         &root_bytes,
         destination_root,
@@ -865,6 +1625,17 @@ async fn sync_package(
     }
 
     Ok(finish(failures))
+}
+
+/// The digest and body a package already holds for `content`, an upstream
+/// digest: the content itself, or the platform-subset index that replaced it.
+fn already_copied<'a>(
+    held: &'a BTreeMap<Digest, Digest>,
+    objects: &'a BTreeMap<Digest, Vec<u8>>,
+    content: &Digest,
+) -> Option<(&'a Digest, &'a [u8])> {
+    let digest = held.get(content)?;
+    Some((digest, objects.get(digest)?.as_slice()))
 }
 
 /// Fold one tag's copy result into the confirmed set, the dispatch objects and
@@ -934,6 +1705,12 @@ struct PublishTarget<'a> {
     name: &'a str,
     /// The `oci://` pointer to write, or `None` to republish the source's own.
     pointer: Option<&'a str>,
+    /// Tags whose content a platform subset replaced, tag -> new digest.
+    replaced: &'a BTreeMap<String, Digest>,
+    /// The `publishers` entry to append to the root, or `None`.
+    resign_publisher: Option<&'a serde_json::Value>,
+    /// Told of the catalog commit, the index write the publish record follows.
+    log: &'a IndexPublishLog,
 }
 
 /// The index-tree writes for one package, in C-030's order.
@@ -969,7 +1746,9 @@ async fn write_package(
     // (C-047), then one key mutated (C-028).
     let source_value: serde_json::Value = serde_json::from_slice(root_bytes)
         .map_err(|error| MirrorError::ExecutionFailed(vec![format!("source root is not valid JSON: {error}")]))?;
-    let merged = index_write::merge_root_tags(&source_value, destination_root, confirmed)?;
+    let mut merged = index_write::merge_root_tags(&source_value, destination_root, confirmed)?;
+    index_write::override_tag_contents(&mut merged, target.replaced)?;
+    resign::append_publisher(&mut merged, target.resign_publisher);
     // `None` is `rewrite_pointers: false`, and the serialized merge *is* the
     // document to publish: `merge_root_tags` works over `Value` end to end, so
     // the source's own `repository` has already ridden through verbatim
@@ -991,6 +1770,9 @@ async fn write_package(
     transaction.commit().await.map_err(|error| {
         MirrorError::IndexWriteError(format!("cannot commit the catalog for source '{as_name}': {error}"))
     })?;
+    target.log.push(stage::PublishEvent::IndexWrite {
+        as_name: as_name.to_string(),
+    });
 
     // After the commit: the published root now names exactly the description
     // objects written above, so anything else under `o/` that is not a
@@ -1023,6 +1805,121 @@ fn source_read_seam(trusted_hosts: &[String]) -> Index {
         .extra_roots(ocx_mirror_http::extra_roots().clone())
         .build();
     Index::from_remote(OciIndex::new(OciIndexConfig { client }))
+}
+
+/// A package failure that carries a slug, or the abort it is not.
+///
+/// A failure with a slug is one package's: it is reported with its own code and
+/// slug and the run goes on. Anything else is a read that did not answer.
+fn package_failure(error: MirrorError, tally: &mut PackageTally) -> Result<PackageStep, MirrorError> {
+    match ReportedFailure::of(&error) {
+        Some(failure) => {
+            tally.resign.failure = Some(failure);
+            let step = PackageStep::Failed(error.to_string());
+            tally.error = Some(error);
+            Ok(step)
+        }
+        None => Err(error),
+    }
+}
+
+/// Whether the served tree lacks a signature it must carry, which a
+/// short-circuit must not paper over: a mirror-signed source always carries
+/// one, a verbatim source carries the upstream's when the upstream has one. A
+/// file that is not a readable bundle counts as missing.
+fn served_signature_missing(served: ServedIndex, served_signature_usable: bool, upstream_signed: bool) -> bool {
+    !served_signature_usable
+        && match served {
+            ServedIndex::MirrorSigned => true,
+            ServedIndex::Verbatim => upstream_signed,
+            _ => false,
+        }
+}
+
+/// Resolve `index_sign:` into `signer` once a source serves a mirror-signed
+/// index; every other mode leaves it alone, so no token is read for it.
+///
+/// # Errors
+///
+/// [`MirrorError::SignMaterialMissing`] when a ref names material that cannot
+/// be reached.
+fn resolve_index_signer(
+    spec: &RegistrySpec,
+    served: ServedIndex,
+    signer: &mut Option<OcxIndexSigner>,
+) -> Result<(), MirrorError> {
+    if served == ServedIndex::MirrorSigned && signer.is_none() {
+        *signer = resolve_sign_from_env(spec.index_sign.as_ref())?.map(OcxIndexSigner::new);
+    }
+    Ok(())
+}
+
+/// What a source that failed before its copy reports: the upstream's verdict
+/// when the check produced one, `refused`, and the failure's own code and slug.
+fn refused_source_report(upstream: Option<UpstreamIndexReport>, error: &MirrorError) -> SourceIndexReport {
+    SourceIndexReport {
+        upstream_index: upstream,
+        served_index: Some(ServedIndexReport::Refused),
+        failure: ReportedFailure::of(error),
+        failure_detail: Some(error.to_string()),
+        served_index_adoption: None,
+    }
+}
+
+/// The upstream verdict a failed check implies, for the report of the source
+/// it ended: a refutation keeps its own code and slug, an unreachable
+/// signature is `unreachable`, an absent one `unsigned`. `None` for a failure
+/// that says nothing about the upstream's signature, such as a local read.
+fn failed_check_report(error: &MirrorError) -> Option<UpstreamIndexReport> {
+    match error {
+        MirrorError::UpstreamIndexInvalid(_)
+        | MirrorError::UpstreamIndexRolledBack(_)
+        | MirrorError::IndexSignerNotListed(_)
+        | MirrorError::UpstreamIndexExpired(_)
+        | MirrorError::UpstreamIndexSignersUnrecognized(_) => {
+            ReportedFailure::of(error).map(UpstreamIndexReport::Refuted)
+        }
+        MirrorError::UpstreamIndexUnreachable(_) => Some(UpstreamIndexReport::Unreachable),
+        MirrorError::UpstreamIndexSignatureAbsent(_) => Some(UpstreamIndexReport::Unsigned),
+        _ => None,
+    }
+}
+
+/// [`UpstreamIndexReport`] for a verdict.
+fn upstream_report(upstream: &index_check::UpstreamIndex) -> UpstreamIndexReport {
+    use index_check::UpstreamIndex;
+    match upstream {
+        UpstreamIndex::Verified { .. } => UpstreamIndexReport::Verified,
+        UpstreamIndex::Unsigned => UpstreamIndexReport::Unsigned,
+        UpstreamIndex::UncheckedAbsent => UpstreamIndexReport::UncheckedAbsent,
+        UpstreamIndex::UncheckedPresent => UpstreamIndexReport::UncheckedPresent,
+        UpstreamIndex::Refuted(kind) => UpstreamIndexReport::Refuted(ReportedFailure {
+            code: kind.code() as u8,
+            slug: kind.slug(),
+        }),
+        UpstreamIndex::Unreachable => UpstreamIndexReport::Unreachable,
+    }
+}
+
+/// What a source's decided mode reports as the index it serves (C-111).
+fn served_report(served: ServedIndex) -> ServedIndexReport {
+    match served {
+        ServedIndex::Verbatim => ServedIndexReport::Verbatim,
+        ServedIndex::MirrorSigned => ServedIndexReport::MirrorSigned,
+        ServedIndex::DerivedUnsigned | ServedIndex::DerivedUnsignedUnreachable => ServedIndexReport::DerivedUnsigned,
+        ServedIndex::VerbatimIncomplete => ServedIndexReport::Unchanged,
+        ServedIndex::Refused(_) => ServedIndexReport::Refused,
+    }
+}
+
+/// Remove a source's staging directory after a run that will not publish it.
+///
+/// A failed removal is logged and not raised: the source's own outcome is what
+/// the run reports, and the next run's recovery removes a leftover stage.
+async fn discard_stage(target: &OutputTarget, output: &Path, as_name: &str) {
+    if let Err(error) = stage::discard(target, output, as_name).await {
+        tracing::warn!("source '{as_name}': {error}");
+    }
 }
 
 /// [`PackageStep::Copied`] for a clean pass, [`PackageStep::Failed`] carrying
@@ -1093,17 +1990,20 @@ fn package_report(name: &str, step: PackageStep, stats: registry_copy::CopyStats
     let (outcome, detail) = match step {
         PackageStep::Copied => (PackageOutcome::Copied, None),
         PackageStep::Skipped => (PackageOutcome::Skipped, None),
+        PackageStep::Excluded(reason) => (PackageOutcome::Excluded, Some(reason)),
         PackageStep::Failed(detail) => (PackageOutcome::Failed, Some(detail)),
     };
     PackageReport {
         name: name.to_string(),
         outcome,
         detail,
+        tags_skipped: 0,
         signatures: report::SignatureCounts {
             referrers_copied: stats.referrers_copied,
             sidecars_copied: stats.sidecars_copied,
             sidecar_conflicts: stats.sidecar_conflicts,
         },
+        resign: report::ResignReport::default(),
     }
 }
 
@@ -1118,6 +2018,7 @@ fn counters(sources: &[SourceReport]) -> RunCounters {
                 PackageOutcome::Copied => counters.copied += 1,
                 PackageOutcome::Skipped => counters.skipped += 1,
                 PackageOutcome::Failed => counters.failed += 1,
+                PackageOutcome::Excluded => counters.excluded += 1,
             }
         }
     }

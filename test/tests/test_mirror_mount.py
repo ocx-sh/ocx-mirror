@@ -155,7 +155,9 @@ def test_shared_wheel_layer_mounted_on_second_push(
 
         bundles_dir = tmp_path / "bundles"
         junit_dir = tmp_path / "junit"
-        env = {"OCX_INSECURE_REGISTRIES": registry}
+        # `prepare` reads the interpreter's candidates through `ocx`, and `push` mounts through it:
+        # both get the pinned binary, never whatever `ocx` is first on PATH.
+        env = {"OCX_INSECURE_REGISTRIES": registry, "OCX_BINARY_PIN": str(real_ocx_binary)}
 
         # Bare source version → the stamped tag `prepare` published it under.
         stamped: dict[str, str] = {}
@@ -206,7 +208,6 @@ def test_shared_wheel_layer_mounted_on_second_push(
         # here, since `execute_pylock_push` only reads spec.target/platforms,
         # not spec.source, once the Pylock dispatch has been taken.
         summary_path = tmp_path / "run-summary.json"
-        push_env = {**env, "OCX_BINARY_PIN": str(real_ocx_binary)}
         push_result = _run_mirror(
             mirror_binary,
             [
@@ -222,7 +223,7 @@ def test_shared_wheel_layer_mounted_on_second_push(
                 "--write-summary",
                 str(summary_path),
             ],
-            push_env,
+            env,
         )
         assert push_result.returncode == 0, f"push failed: {push_result.stdout}\n{push_result.stderr}"
     finally:

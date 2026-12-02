@@ -184,6 +184,38 @@ fn rejects_version_strings_with_injection_or_traversal_characters() {
     );
 }
 
+/// The normalized `uv` version display can only emit PEP 440 characters; the
+/// version reaches a workflow `run:` line, so anything else must be refused.
+#[test]
+fn is_safe_version_accepts_only_pep440_characters() {
+    for ok in ["1.0", "2!1.0.post1.dev3", "1.0rc1", "1.0+local.1", "1.0a2", "0.0.1b3"] {
+        assert!(is_safe_version(ok), "{ok:?} must pass");
+    }
+    for bad in [
+        "1.0$(id)",
+        "1.0'x",
+        "1.0`x`",
+        "1.0{x}",
+        "1.0\"x",
+        "1.0;x",
+        "1.0|x",
+        "1.0&x",
+        "1.0 x",
+        "1.0-x",
+        "1.0_x",
+        "1.0\n",
+        "1.0/x",
+        "1.0\\x",
+        "1.0\u{e9}",
+        "",
+        ".",
+        "..",
+        "-1",
+    ] {
+        assert!(!is_safe_version(bad), "{bad:?} must be refused");
+    }
+}
+
 // ── index ordering ─────────────────────────────────────────────────────────
 
 /// First index that *has* the project wins — uv's `first-index` strategy. An

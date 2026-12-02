@@ -25,12 +25,14 @@ use std::path::{Component, Path, PathBuf};
 use ocx_oci::OciIdentifier;
 use ocx_package::publisher::Publisher;
 
-use super::python_prepare::{EnvLayer, EnvManifest};
+use super::python_prepare::{EnvEntry, EnvLayer, EnvManifest};
 use crate::ocx_cli::push::{PUSH_TIMEOUT, push_once};
 use crate::ocx_cli::sign::{ResolvedSign, sign_push_args};
+use crate::sbom::attach::{AttachRequest, build_timestamp_of, dependencies_from_file};
+use crate::sbom::minimal::MinimalWheel;
 use crate::target_registry;
 use ocx_mirror_report::run_summary::LayerReuse;
-use ocx_mirror_spec::MirrorSpec;
+use ocx_mirror_spec::{MirrorSpec, SbomConfig};
 
 /// Parsed JSON output from `ocx package push --cascade --format json`.
 ///
@@ -227,8 +229,12 @@ pub async fn invoke_env_push(
     annotations: &BTreeMap<String, String>,
     cascade: bool,
     sign: Option<&ResolvedSign>,
+    sbom: Option<&Path>,
 ) -> Result<EnvPushReport, String> {
-    let args = build_env_push_args(platform, target_ref, metadata_path, layers, annotations, cascade, sign)?;
+    let mut args = build_env_push_args(platform, target_ref, metadata_path, layers, annotations, cascade, sign)?;
+    if let Some(file) = sbom {
+        crate::ocx_cli::push::append_sbom_args(&mut args, file)?;
+    }
     let ocx_binary = crate::ocx_cli::resolve_ocx_binary()?;
 
     let report = crate::ocx_cli::push::push_with_retry(
@@ -248,6 +254,49 @@ pub async fn invoke_env_push(
         status: report.status,
         layers: report.layers,
     })
+}
+
+/// The [`AttachRequest`] of one env platform: the resolved lock's wheels (the
+/// minimal generator's components) and the pinned interpreter package, read
+/// from the composed `metadata.json`, as an OCX dependency by digest.
+///
+/// A PyPI spec has no upstream SBOM; the document is the `sbom.command`
+/// output or the minimal one, always CycloneDX, so the leg hands it to
+/// `ocx package push --sbom` and a failed attestation publishes no tag.
+///
+/// # Errors
+///
+/// [`MirrorError::ExecutionFailed`] when the `sbom:` spec cannot read the
+/// package's metadata.
+#[allow(clippy::too_many_arguments)]
+pub async fn env_sbom_request<'a>(
+    config: Option<&'a SbomConfig>,
+    sign: Option<&'a ResolvedSign>,
+    sbom_dir: Option<&Path>,
+    target_ref: &'a str,
+    version: &'a str,
+    entry: &'a EnvEntry,
+    annotations: &BTreeMap<String, String>,
+) -> Result<AttachRequest<'a>, ocx_mirror_error::MirrorError> {
+    let mut request = AttachRequest::new(config, sign, target_ref, version, &entry.platform);
+    if config.is_none() {
+        return Ok(request);
+    }
+    request.sbom_dir = sbom_dir.map(Path::to_path_buf);
+    request.build_timestamp = build_timestamp_of(annotations);
+    request.dependencies = dependencies_from_file(&entry.metadata_path).await?;
+    request.wheels = entry
+        .layers
+        .iter()
+        .filter(|layer| !layer.wheel_version.is_empty() && !layer.wheel_url.is_empty())
+        .map(|layer| MinimalWheel {
+            name: layer.package_name.clone(),
+            version: layer.wheel_version.clone(),
+            url: layer.wheel_url.clone(),
+            sha256: layer.wheel_sha256.clone(),
+        })
+        .collect();
+    Ok(request)
 }
 
 /// Registers each not-yet-published wheel layer with the target registry so
@@ -438,6 +487,8 @@ mod tests {
             path: PathBuf::from(path),
             package_name: package_name.to_string(),
             wheel_sha256: wheel_sha256.to_string(),
+            wheel_version: "1.0".to_string(),
+            wheel_url: format!("https://files.example/{package_name}-1.0.whl"),
         }
     }
 
@@ -687,6 +738,8 @@ mod tests {
                     path: PathBuf::from("linux_amd64/layers/wheel.tar.zst"),
                     package_name: "example".to_string(),
                     wheel_sha256: "aa".to_string(),
+                    wheel_version: String::new(),
+                    wheel_url: String::new(),
                 }],
             }],
         };
@@ -792,5 +845,54 @@ mod tests {
         assert_eq!(report.layers.mounted, 0);
         assert_eq!(report.layers.uploaded, 0);
         assert_eq!(report.layers.verified, 0);
+    }
+
+    #[tokio::test]
+    async fn env_sbom_request_carries_the_lock_wheels_and_the_pinned_interpreter() {
+        let dir = tempfile::tempdir().expect("dir");
+        let metadata_path = dir.path().join("metadata.json");
+        std::fs::write(
+            &metadata_path,
+            format!(
+                r#"{{"type":"bundle","version":1,"dependencies":[{{"identifier":"ocx.sh/cpython:3.13@sha256:{}"}}]}}"#,
+                "a".repeat(64)
+            ),
+        )
+        .expect("write");
+        let mut stale = env_layer("b.tar.zst", "pip-packages/x/b", &"2".repeat(64), "b");
+        stale.wheel_version = String::new();
+        let entry = EnvEntry {
+            platform_slug: "linux_amd64".into(),
+            platform: "linux/amd64".into(),
+            metadata_path,
+            layers: vec![env_layer("a.tar.zst", "pip-packages/x/a", &"1".repeat(64), "a"), stale],
+        };
+        let config: SbomConfig = serde_yaml_ng::from_str("{}").expect("config");
+        let request = env_sbom_request(
+            Some(&config),
+            None,
+            None,
+            "ocx.sh/app:1.0.0",
+            "1.0.0",
+            &entry,
+            &BTreeMap::new(),
+        )
+        .await
+        .expect("request");
+        assert_eq!(
+            request.wheels.len(),
+            1,
+            "a layer written before the SBOM fields is left out"
+        );
+        assert_eq!(request.wheels[0].name, "a");
+        assert_eq!(request.wheels[0].sha256, "1".repeat(64));
+        assert_eq!(request.dependencies.len(), 1);
+        assert_eq!(request.dependencies[0].repository, "ocx.sh/cpython");
+        assert_eq!(request.dependencies[0].digest, format!("sha256:{}", "a".repeat(64)));
+
+        let bare = env_sbom_request(None, None, None, "ocx.sh/app:1.0.0", "1.0.0", &entry, &BTreeMap::new())
+            .await
+            .expect("request");
+        assert!(bare.config.is_none() && bare.wheels.is_empty() && bare.dependencies.is_empty());
     }
 }

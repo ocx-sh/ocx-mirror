@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use ocx_console::DataInterface;
 
 use crate::error::MirrorError;
+use crate::pipeline::ocx_cli::sign::ocx_child_env;
 use crate::pipeline::ocx_cli::{forward_ocx_env, resolve_ocx_binary};
 use crate::spec::{self, MirrorSpec, Source};
 
@@ -260,6 +261,7 @@ async fn invoke_describe(identifier: &str, readme: &Path, logo: Option<&Path>) -
     let mut cmd = tokio::process::Command::new(&ocx_binary);
     cmd.args(build_describe_args(identifier, readme, logo));
     forward_ocx_env(&mut cmd);
+    ocx_child_env(&mut cmd, None);
 
     let status = cmd
         .status()
@@ -525,5 +527,23 @@ python:
     async fn find_any_derived_pypi_lock_returns_none_for_missing_directory() {
         let tmp = tempdir().unwrap();
         assert!(find_any_derived_pypi_lock(tmp.path()).await.is_none());
+    }
+
+    /// The child spawned here signs nothing, so the runner's ambient signing secrets stay out.
+    #[cfg(unix)]
+    #[test]
+    fn describe_never_hands_the_ambient_signing_secrets_to_ocx() {
+        let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = ocx_mirror_test_support::fake_ocx_recording_secrets(dir.path());
+        let _ambient = ocx_mirror_test_support::plant_ambient_signing_secrets();
+        let _ = tokio::runtime::Runtime::new().expect("runtime").block_on(async {
+            let _pin = ocx_mirror_test_support::EnvRestore::set(&[("OCX_BINARY_PIN", Some(script.to_str().unwrap()))]);
+            invoke_describe("ocx.sh/shfmt", Path::new("/spec/CATALOG.md"), None).await
+        });
+        assert_eq!(
+            ocx_mirror_test_support::observed_signing_secrets(dir.path()).as_deref(),
+            Some("token=[] password=[]"),
+        );
     }
 }

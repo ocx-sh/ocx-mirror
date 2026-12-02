@@ -97,6 +97,7 @@ SRCS_ATTR = re.compile(r"^  srcs = (?P<value>.*)$")
 #: tested kind (`test`, `example`, `bench`) through `srcs`.
 CRATE_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"})
 STRING_LITERAL = re.compile(r'"([^"]*)"')
+STRING_OR_KEY = re.compile(r'"([^"]*)"(:?)')
 DEP_LABEL_PREFIX = ("@crates//", "//")
 VERSIONED_KINDS = ("rust_library", "rust_binary", "rust_proc_macro")
 ENV_FILES_ATTR = re.compile(r"^  rustc_env_files = (?P<value>.*)$")
@@ -220,8 +221,10 @@ def read_build_output(text: str, root: str) -> BuildRead:
         elif match := DEP_ATTR.match(line):
             bucket = read.test if kind == "rust_test" else read.normal
             labels = bucket.setdefault(package, set())
-            for literal in STRING_LITERAL.findall(match.group("value")):
-                if literal.startswith(DEP_LABEL_PREFIX):
+            # A `select()` key is a string literal too, but followed by `:`;
+            # `//conditions:default` would otherwise read as a dep label.
+            for literal, colon in STRING_OR_KEY.findall(match.group("value")):
+                if not colon and literal.startswith(DEP_LABEL_PREFIX):
                     labels.add(literal)
     return read
 
@@ -546,9 +549,9 @@ def self_test() -> int:
     run_case("agreeing tree (root + 7 crates, bin self-edge, test self-edge, build-kind dep excluded)", text, metadata, [])
 
     selected = f'# {ROOT}/BUILD.bazel:1:1\nrust_library(\n  deps = [] + select({{"@platforms//os:windows": ["{TOKIO}"], "//conditions:default": []}}),\n)\n'
-    picked = {x for x in read_build_output(selected, ROOT).normal[""] if resolve(x, read_cargo_metadata(metadata))}
+    picked = read_build_output(selected, ROOT).normal[""]
     expect(picked == {TOKIO}, f"select() branch labels not read cleanly: {picked}")
-    print("GREEN: a select() deps line yields its branch labels; its keys resolve to nothing")
+    print("GREEN: a select() deps line yields its branch labels and none of its keys")
     checks += 1
 
     edge = '"//crates/ocx_mirror_http:ocx_mirror_http"'
