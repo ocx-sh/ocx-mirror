@@ -56,6 +56,7 @@ from src.helpers import (
 )
 from src.mirror_runner import MirrorRunner
 from src.registry_spec import SourceSpec, write_registry_spec
+from src.signed_index import path_key
 from src.static_index import (
     TreePackage,
     TreeTag,
@@ -470,6 +471,22 @@ def test_sigstore_stack_skips_with_a_reason_naming_the_missing_compose_file(
     assert reason is not None, "a missing compose file must produce a skip reason"
     assert str(missing) in reason, f"the skip reason must name the path it looked at; got {reason!r}"
     assert "OCX_SIGSTORE_COMPOSE" in reason, "the skip reason must name the override variable"
+
+
+@pytest.mark.parametrize(
+    ("resolved", "windows", "expected"),
+    [
+        ("D:\\a\\out", True, "\\\\?\\D:\\a\\out"),
+        ("\\\\host\\share\\out", True, "\\\\?\\UNC\\host\\share\\out"),
+        ("\\\\?\\D:\\a\\out", True, "\\\\?\\D:\\a\\out"),
+        ("/var/out", False, "/var/out"),
+    ],
+)
+def test_path_key_is_the_verbatim_form_rust_canonicalize_returns(
+    resolved: str, windows: bool, expected: str
+) -> None:
+    """The cache key hashes `std::fs::canonicalize`'s output, which is `\\\\?\\`-prefixed on Windows only."""
+    assert path_key(resolved, windows=windows) == expected
 
 
 def test_main_checkout_root_resolves_past_a_worktree() -> None:

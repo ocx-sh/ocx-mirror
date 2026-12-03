@@ -225,7 +225,8 @@ def _sign_block(key: Key) -> str:
 
 
 def _command_block(script: Path, *, extra: str = "") -> str:
-    return f'sbom:\n  command: ["sh", "{script}"]\n{extra}'
+    # json.dumps: a Windows path's backslashes are escapes in a YAML double-quoted scalar.
+    return f"sbom:\n  command: [\"sh\", {json.dumps(str(script))}]\n{extra}"
 
 
 def _spec(
@@ -798,6 +799,31 @@ def test_a_url_index_sbom_and_an_sbom_assets_match_for_one_platform_fail_65(
         assert _attestations(env) == []
 
 
+def test_a_windows_path_survives_the_spec_block_and_the_probe_document(tmp_path: Path) -> None:
+    """Backslashes are escapes in a YAML double-quoted scalar and in JSON: both writers must escape them."""
+    windows_path = Path("D:\\a\\_temp\\command_probe.sh")
+    block = _command_block(windows_path)
+    # YAML's double-quoted scalar takes JSON's escapes, so a JSON parse is the Linux-side proxy for the YAML parse.
+    command = json.loads(block.split("command: ", 1)[1].splitlines()[0])
+    assert command == ["sh", str(windows_path)]
+
+    tricky = 'D:\\a\\_temp\\"lock"'
+    # The probe echoes OCX_MIRROR_SBOM_LOCK verbatim as `probe:lock`. The environment is inherited so the
+    # child starts on Windows too (a bare PATH drops SYSTEMROOT, which Git for Windows' sh can need).
+    out = tmp_path / "probe.cdx.json"
+    subprocess.run(
+        ["sh", str(PROBE)],
+        env={
+            **os.environ,
+            "OCX_MIRROR_SBOM_OUTPUT": str(out),
+            "OCX_MIRROR_SBOM_LOCK": tricky,
+        },
+        check=True,
+    )
+    document = json.loads(out.read_text())
+    assert _property(document, "probe:lock") == tricky
+
+
 # ---------------------------------------------------------------------------
 # S-003 / V-03, V-04, V-05 - SBOM from a command
 # ---------------------------------------------------------------------------
@@ -1032,7 +1058,7 @@ def test_the_command_sees_only_the_allowlisted_environment_and_the_six_variables
     assert Path(seen["output"]).is_absolute()
     assert seen["output-existed-before"] == "no"
     assert Path(seen["content"]).is_absolute()
-    assert seen["cwd"] == seen["content"], (
+    assert Path(seen["cwd"]).resolve() == Path(seen["content"]).resolve(), (
         "the working directory is the extracted package content"
     )
 
