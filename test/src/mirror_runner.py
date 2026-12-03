@@ -71,6 +71,8 @@ class MirrorRunner:
             cmd,
             capture_output=True,
             text=True,
+            # ocx-mirror writes UTF-8; the Windows locale default (cp1252) garbles it.
+            encoding="utf-8",
             env=self.env,
             # Run out of the per-test scratch directory: `pipeline patch` writes
             # its metadata sidecars to a relative `.ocx-mirror/patch-<pid>/`, and
