@@ -631,12 +631,26 @@ def served_tree_equals_upstream(
     )
 
 
+def path_key(resolved: str, *, windows: bool) -> str:
+    """The path string cache.rs hashes: Rust's `canonicalize`, which on Windows is the verbatim `\\\\?\\` form.
+
+    Python's `resolve()` drops that prefix, so the two sides hash different bytes
+    unless the harness puts it back.
+    """
+    if not windows or resolved.startswith("\\\\?\\"):
+        return resolved
+    if resolved.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + resolved[2:]
+    return "\\\\?\\" + resolved
+
+
 def high_water_mark_file(cache_root: Path, output: Path, as_name: str) -> Path:
     """Where the mirror records the highest verified upstream `expires` (cache.rs `mark_file`).
 
     `cache_root` is `--cache-dir`, or `$XDG_CACHE_HOME/ocx-mirror` for the harness's runner.
     """
-    digest = hashlib.sha256(os.fsencode(output.resolve())).hexdigest()
+    key = path_key(os.fspath(output.resolve()), windows=os.name == "nt")
+    digest = hashlib.sha256(os.fsencode(key)).hexdigest()
     return cache_root / "registry-sync" / digest / f"{as_name}.mark"
 
 
