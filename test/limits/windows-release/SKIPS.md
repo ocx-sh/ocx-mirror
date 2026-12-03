@@ -42,3 +42,6 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_registry_sync_run.test_a_missing_ocx_binary_during_resigning_aborts_the_run_with_69_whatever_on_error_says[continue]: the stand-in `ocx` is a shell script
 - tests.test_registry_sync_run.test_a_missing_ocx_binary_during_resigning_aborts_the_run_with_69_whatever_on_error_says[fail_fast]: the stand-in `ocx` is a shell script
 - tests.test_registry_sync_run.test_a_resign_tool_that_exits_with_a_verdict_fails_each_package_and_the_run_goes_on: the stand-in `ocx` is a shell script
+- tests.test_mirror_sbom.test_a_signal_to_the_mirror_kills_the_command_and_exits_as_the_signal_would[SIGINT-130]: signals: the test sends a POSIX signal to the mirror
+- tests.test_mirror_sbom.test_a_signal_to_the_mirror_kills_the_command_and_exits_as_the_signal_would[SIGTERM-143]: signals: the test sends a POSIX signal to the mirror
+- tests.test_registry_sync_index.test_a_run_leaves_the_mode_of_a_file_it_did_not_write_alone: Unix mode bits
