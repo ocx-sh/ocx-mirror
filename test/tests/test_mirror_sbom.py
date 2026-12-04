@@ -1356,8 +1356,9 @@ def _eval_expression(expression: str, context: dict[str, str | bool]) -> bool:
 
     `==`, `!=` (case-insensitive string compare, as GitHub does), `&&`, `||`, `!`,
     parentheses, string literals, dotted context names and zero-argument calls
-    (`always()`, read from the context under that spelling); an unset name is the
-    empty string. Anything else raises, so a guard that grows past the subset
+    (`always()`, read from the context under that spelling). A name missing from
+    the context raises: a name GitHub leaves empty for the modelled event is
+    declared in the context with value ``""``. Anything else raises, so a guard that grows past the subset
     fails loudly instead of being read wrongly.
     """
     tokens: list[tuple[str, str]] = []
@@ -1384,7 +1385,9 @@ def _eval_expression(expression: str, context: dict[str, str | bool]) -> bool:
         if kind == "str":
             return text[1:-1].replace("''", "'")
         if kind == "name":
-            return context.get(text, "")
+            if text not in context:
+                raise ValueError(f"unknown name {text!r} in {expression!r}")
+            return context[text]
         if text == "!":
             return not operand()
         if text == "(":
@@ -1424,7 +1427,8 @@ def _eval_expression(expression: str, context: dict[str, str | bool]) -> bool:
     return bool(result)
 
 
-_SCHEDULE = {"github.event_name": "schedule"}
+# GitHub leaves `inputs.*` empty on a schedule event, so the context declares it empty.
+_SCHEDULE = {"github.event_name": "schedule", "inputs.mode": ""}
 _MIRROR_DISPATCH = {"github.event_name": "workflow_dispatch", "inputs.mode": "mirror"}
 _BACKFILL_DISPATCH = {
     "github.event_name": "workflow_dispatch",
@@ -1435,13 +1439,16 @@ _BACKFILL_DISPATCH = {
 def test_the_guard_evaluator_separates_true_from_false() -> None:
     """V-11: the evaluator reaches both verdicts, so a green guard test below is not vacuous."""
     expression = "a == 'x' && !(b == 'y' || c != 'z')"
-    assert _eval_expression(expression, {"a": "X", "c": "z"}) is True
-    assert _eval_expression(expression, {"a": "x", "b": "y"}) is False
-    assert _eval_expression(expression, {"a": "nope", "c": "z"}) is False
+    assert _eval_expression(expression, {"a": "X", "b": "", "c": "z"}) is True
+    assert _eval_expression(expression, {"a": "x", "b": "y", "c": "z"}) is False
+    assert _eval_expression(expression, {"a": "nope", "b": "", "c": "z"}) is False
     # The backfill job's guard without a schedule clause is what a dropped event check looks like.
     assert _eval_expression("inputs.mode == 'backfill'", _SCHEDULE) is False
     with pytest.raises(ValueError):
         _eval_expression("contains(a, 'b')", {})
+    with pytest.raises(ValueError, match="unknown name 'typo'"):
+        _eval_expression("typo == 'x'", {"a": "x"})
+    assert _eval_expression("inputs.mode == 'x'", {"inputs.mode": ""}) is False
     assert _eval_expression("always() && a == 'x'", {"always()": True, "a": "x"}) is True
     assert _eval_expression("always()", {"always()": False}) is False
 
@@ -1457,6 +1464,9 @@ def test_the_rendered_guards_evaluate_per_trigger(env: Env) -> None:
         "needs.push.outputs.any_new_green": "true",
         "needs.push.outputs.any_red": "true",
     }
+    assert "sbom" in workflow.jobs, (
+        f"mirror.yml: job `sbom` missing from the rendered workflow: {list(workflow.jobs)}"
+    )
     evaluated = 0
     for name in ("discover", "prepare", "test", "push", "notify", "sbom"):
         if name not in workflow.jobs:
