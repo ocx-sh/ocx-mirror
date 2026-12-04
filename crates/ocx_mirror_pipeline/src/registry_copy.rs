@@ -1966,10 +1966,10 @@ impl UploadFailure {
         }
     }
 
-    /// A `write_package` refusal of the finalising blob PUT, which carries
-    /// `digest=`; a refused session POST does not and stays a first-answer failure.
-    fn is_refused_put(&self) -> bool {
-        matches!(self, Self::Push(error) if write_denial(error).is_some_and(|url| url.contains("digest=")))
+    /// A `write_package` refusal of any request of the blob push: the session
+    /// POST, a chunk PATCH or the finalising PUT.
+    fn is_refused_write(&self) -> bool {
+        matches!(self, Self::Push(error) if write_denial(error).is_some())
     }
 
     fn into_copy_error(self, digest: &Digest) -> CopyError {
@@ -2080,7 +2080,7 @@ async fn upload(
         },
         digest_string,
         UploadFailure::retryable,
-        UploadFailure::is_refused_put,
+        UploadFailure::is_refused_write,
         |message| tracing::warn!("{message}"),
         || async {
             let mut body = Vec::with_capacity(capacity_hint(size));

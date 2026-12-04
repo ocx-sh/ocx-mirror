@@ -718,14 +718,15 @@ async fn a_403_with_another_body_is_never_retried() {
 }
 
 #[test]
-fn only_the_finalising_blob_put_counts_as_a_refused_upload_write() {
+fn both_the_session_post_and_the_finalising_put_count_as_a_refused_upload_write() {
     let put = UploadFailure::Push(write_refused(
         "https://ghcr.io/v2/ns/pkg/blobs/uploads/1?digest=sha256%3A0",
         GHCR_DENIAL,
     ));
     let post = UploadFailure::Push(write_refused("https://ghcr.io/v2/ns/pkg/blobs/uploads/", GHCR_DENIAL));
-    assert!(put.is_refused_put());
-    assert!(!post.is_refused_put());
+    assert!(put.is_refused_write());
+    assert!(post.is_refused_write());
+    assert!(!UploadFailure::Pull(write_refused(MANIFEST_URL, GHCR_DENIAL)).is_refused_write());
 }
 
 /// The blob the stub registry serves and accepts.
@@ -735,20 +736,23 @@ const BLOB: &[u8] = b"blob-bytes";
 /// `script` (the last entry repeats), serves [`BLOB`] for a blob GET, opens an
 /// upload on POST (every upload answer carries a `Location`) and answers everything else with an empty 200. Returns its
 /// address and the count of PUTs seen.
-async fn stub_registry(script: Vec<(u16, &'static str)>) -> (String, Arc<AtomicUsize>) {
+///
+/// The first `post_denials` upload-start POSTs answer [`GHCR_DENIAL`] instead of opening a session.
+async fn stub_registry(script: Vec<(u16, &'static str)>, post_denials: usize) -> (String, Arc<AtomicUsize>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let puts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&puts);
+    let posts = Arc::new(AtomicUsize::new(0));
     let upload_location = format!("http://{address}/v2/ns/pkg/blobs/uploads/1");
     tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
-            let (script, counter) = (script.clone(), Arc::clone(&counter));
+            let (script, counter, posts) = (script.clone(), Arc::clone(&counter), Arc::clone(&posts));
             let upload_location = upload_location.clone();
             tokio::spawn(async move {
                 let mut request = Vec::new();
@@ -782,7 +786,11 @@ async fn stub_registry(script: Vec<(u16, &'static str)>) -> (String, Arc<AtomicU
                     let (status, body) = script[seen.min(script.len() - 1)];
                     (status, body.as_bytes(), format!("Location: {upload_location}\r\n"))
                 } else if head.starts_with("post ") {
-                    (202, &b""[..], format!("Location: {upload_location}\r\n"))
+                    if posts.fetch_add(1, Ordering::SeqCst) < post_denials {
+                        (403, GHCR_DENIAL.as_bytes(), String::new())
+                    } else {
+                        (202, &b""[..], format!("Location: {upload_location}\r\n"))
+                    }
                 } else if head.starts_with("get ") && head.contains("/blobs/") {
                     (200, BLOB, String::new())
                 } else {
@@ -813,9 +821,10 @@ enum StubWrite {
 async fn drive_write_against_stub(
     write: StubWrite,
     script: Vec<(u16, &'static str)>,
+    post_denials: usize,
     already_accepted: bool,
 ) -> (bool, usize) {
-    let (address, puts) = stub_registry(script).await;
+    let (address, puts) = stub_registry(script, post_denials).await;
     let client = native::Client::new(native::ClientConfig {
         protocol: native::ClientProtocol::Http,
         ..Default::default()
@@ -880,12 +889,24 @@ async fn destination_writes_retry_a_write_denial_only_after_an_accepted_write() 
     for write in [StubWrite::Manifest, StubWrite::Blob] {
         for body in [GHCR_DENIAL, "permission_denied: write_package"] {
             let script = vec![(403, body), (201, "")];
-            let retried = drive_write_against_stub(write, script.clone(), true).await;
+            let retried = drive_write_against_stub(write, script.clone(), 0, true).await;
             assert_eq!(retried, (true, 2), "body: {body}");
-            let refused = drive_write_against_stub(write, script, false).await;
+            let refused = drive_write_against_stub(write, script, 0, false).await;
             assert_eq!(refused, (false, 1), "body: {body}");
         }
     }
+}
+
+/// The refusal of the upload-start POST (not just the finalising PUT) is the same
+/// intermittent kind: retried once the repository has accepted a write, final
+/// for one that has not.
+#[tokio::test]
+async fn a_refused_blob_upload_start_is_retried_only_after_an_accepted_write() {
+    let script = vec![(201, "")];
+    let retried = drive_write_against_stub(StubWrite::Blob, script.clone(), 1, true).await;
+    assert_eq!(retried, (true, 1));
+    let refused = drive_write_against_stub(StubWrite::Blob, script, 1, false).await;
+    assert_eq!(refused, (false, 0));
 }
 
 /// A 403 whose body parses as an OCI envelope reaches `write_denial` as a
