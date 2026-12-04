@@ -12,7 +12,7 @@ use ocx_oci::LayerRef;
 use ocx_oci::OciIdentifier;
 use ocx_package::info::Info;
 use ocx_package::metadata::Metadata;
-use ocx_package::publisher::Publisher;
+use ocx_package::publisher::{PublishOptions, Publisher};
 use ocx_package::version::Version;
 
 use super::mirror_result::MirrorResult;
@@ -129,6 +129,7 @@ pub async fn push_and_cascade(
                 canonical_tag,
                 default,
                 annotations,
+                &PublishOptions::default(),
             )
             .await?;
 
@@ -150,7 +151,16 @@ pub async fn push_and_cascade(
     }
 
     publisher
-        .push(target, vec![info], &layers, None, canonical_tag, false, annotations)
+        .push(
+            target,
+            vec![info],
+            &layers,
+            None,
+            canonical_tag,
+            false,
+            annotations,
+            &PublishOptions::default(),
+        )
         .await?;
 
     sign_platform(sign, &signed_ref, &platform.to_string()).await?;
