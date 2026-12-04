@@ -196,6 +196,8 @@ whose config bytes the running build would not reproduce exactly — a re-push
 there would rewrite the platform manifest digest instead of only moving tags.
 Best-effort: the packages are published either way, so a failure warns.
 
+Under a stamped `build_timestamp` a partial run leaves only `X.Y.Z_<stamp>`, so `filter_versions` looks the version up through `VersionPlatformMap::published_tag` (bare tag, else the newest stamp) and plans the backfill into that tag; the cascade repair then reads that tag's index.
+
 With `sign:` set on the spec: push signs each platform manifest inline as it
 lands, the closing sign sweep signs each index once its tag is written, and
 the legacy in-process leg signs per reference (platform, then tag) with no

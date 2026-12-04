@@ -211,6 +211,34 @@ fn build_version_entries_emits_variant_prefixed_tag() {
 }
 
 #[test]
+fn build_version_entries_reads_a_stamped_only_version_as_backfill_partial() {
+    // A partial run published only `1.0.0_old`; the filter hands over that tag.
+    use crate::filter::ResolvedVersion;
+    use crate::resolver::asset_resolution::ResolvedPlatformAsset;
+
+    let filtered = vec![ResolvedVersion {
+        version: "1.0.0".to_string(),
+        normalized_version: "1.0.0_old".to_string(),
+        variant: None,
+        platforms: vec![ResolvedPlatformAsset {
+            platform: "darwin/arm64".parse().unwrap(),
+            asset_name: "tool.tar.gz".to_string(),
+            url: url::Url::parse("https://example.com/tool.tar.gz").unwrap(),
+            digest: None,
+            sbom: None,
+        }],
+        is_prerelease: false,
+    }];
+
+    let entries = build_version_entries(&filtered, &["1.0.0_old".to_string()], 2);
+    assert_eq!(entries.len(), 1);
+    assert!(matches!(entries[0].kind, PlanVersionKind::BackfillPartial));
+    assert_eq!(entries[0].version, "1.0.0_old");
+    assert_eq!(entries[0].source_version, "1.0.0");
+    assert_eq!(entries[0].platforms, vec!["darwin/arm64".to_string()]);
+}
+
+#[test]
 fn build_version_entries_carries_resolved_assets() {
     // Regression (issue #160): plan entries must carry the resolved
     // per-platform assets (source_version, variant, asset URLs) so

@@ -167,7 +167,14 @@ impl Sync {
 
         let tags_needing_platform_check: Vec<&str> = all_tags
             .iter()
-            .filter(|t| source_version_tags.contains(t.as_str()))
+            .filter(|t| {
+                source_version_tags.contains(t.as_str())
+                    // A stamped tag of a source version: a partial run published only that.
+                    || Version::parse(t)
+                        .filter(Version::has_build)
+                        .and_then(|v| v.parent())
+                        .is_some_and(|p| source_version_tags.contains(&p.to_string()))
+            })
             .map(String::as_str)
             .collect();
 

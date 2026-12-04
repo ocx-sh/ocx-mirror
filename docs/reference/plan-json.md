@@ -192,7 +192,7 @@ Generate the machine-readable schema for this document with
 |---|---|---|---|
 | `version` | string | 1 | The tag the pipeline will publish — build-stamped, and variant-prefixed for a non-default archive variant (`slim-3.29.0_20260610`). Every downstream step keys on this string: it is the **fan-out key**, and what [`prepare --version`](./cli.md#pipeline-prepare) takes. |
 | `platforms` | [string] | 1 | Base `os/arch` keys still needing work for this version. Env sources dedupe their `+libc.*` wheels keys onto the base here; the full keys are in `assets[].platform`. |
-| `kind` | `"new"` \| `"backfill-partial"` \| `"metadata-drift"` | 1 (`metadata-drift`: 3) | Why the version is listed. |
+| `kind` | `"new"` \| `"backfill-partial"` \| `"metadata-drift"` | 1 (`metadata-drift`: 3) | Why the version is listed. For `backfill-partial` under a stamped `build_timestamp`, `version` is the stamped tag an earlier partial run already published, not a new stamp. |
 | `source_version` | string | 2 | The upstream version before normalisation (`3.29.0` for `3.29.0_20260610`); **empty** on a `metadata-drift` entry, where a normalized tag cannot be reversed into the version it was stamped from. Informational — `prepare --version` accepts it too, but a variant spec stamps two tags from one release, so the bare form names both and is refused as ambiguous. Fan out on `version`. |
 | `variant` | string \| null | 2 | Archive variant this entry belongs to; `null` for the default. |
 | `assets` | array | 2 | Resolved download targets — see below. Empty for a `metadata-drift` entry, by construction: the repair re-references the published layers and fetches nothing. |

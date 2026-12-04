@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import shutil
 import tarfile
 import urllib.request
 from collections.abc import Iterator
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from src.helpers import fetch_manifest
 from src.build_command import (
     SOURCE,
     VERSION,
@@ -66,34 +68,38 @@ def env(
 # ---------------------------------------------------------------------------
 
 
-def prepare(e: Env, spec: Path, plan: Path, platform: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def prepare(
+    e: Env, spec: Path, plan: Path, platform: str, *, check: bool = True, version: str = VERSION
+) -> subprocess.CompletedProcess[str]:
     return e.mirror.run(
         "package", "pipeline", "prepare",
-        "--spec", str(spec), "--version", VERSION, "--plan", str(plan),
+        "--spec", str(spec), "--version", version, "--plan", str(plan),
         "--work-dir", str(e.tmp / "work"), "--platform", platform,
         "--bundles-dir", str(e.tmp / "bundles"),
         check=check,
     )  # fmt: skip
 
 
-def junit(e: Env, platforms: tuple[str, ...]) -> Path:
+def junit(e: Env, platforms: tuple[str, ...], version: str = VERSION) -> Path:
     directory = e.tmp / "junit"
     directory.mkdir(exist_ok=True)
     for p in platforms:
-        suite = f"{VERSION}.{slug(p)}._native_"
-        (directory / f"junit-{VERSION}-{slug(p)}-_native_.xml").write_text(
+        suite = f"{version}.{slug(p)}._native_"
+        (directory / f"junit-{version}-{slug(p)}-_native_.xml").write_text(
             f'<?xml version="1.0"?><testsuites><testsuite name="{suite}" tests="1" failures="0">'
             f'<testcase name="version" classname="{suite}" time="1.0"/></testsuite></testsuites>'
         )
     return directory
 
 
-def push(e: Env, spec: Path, plan: Path, platforms: tuple[str, ...]) -> tuple[subprocess.CompletedProcess[str], dict]:
+def push(
+    e: Env, spec: Path, plan: Path, platforms: tuple[str, ...], version: str = VERSION
+) -> tuple[subprocess.CompletedProcess[str], dict]:
     summary = e.tmp / "run-summary.json"
     result = e.mirror.run(
         "package", "pipeline", "push",
         "--spec", str(spec), "--plan", str(plan),
-        "--bundles-dir", str(e.tmp / "bundles"), "--junit-dir", str(junit(e, platforms)),
+        "--bundles-dir", str(e.tmp / "bundles"), "--junit-dir", str(junit(e, platforms, version)),
         "--write-summary", str(summary),
         check=False,
     )  # fmt: skip
@@ -125,6 +131,12 @@ def sbom_documents(e: Env, platform: str) -> list[dict]:
         return []
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     return [json.loads(out.read_text())]
+
+
+def index_platforms(e: Env, tag: str) -> set[str]:
+    """`os/arch` of every platform entry in the image index at `tag`."""
+    _, body = fetch_manifest(e.registry, e.repository, tag)
+    return {f"{m['platform']['os']}/{m['platform']['architecture']}" for m in json.loads(body)["manifests"]}
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +194,36 @@ def test_a_recipe_failing_on_one_platform_records_missing_bundle_and_withholds_t
     assert failure_reasons(summary) == {other: "missing_bundle"}
     published = tags(env)
     assert VERSION in published and not published & {"1", "latest"}, f"cascade ran for a partial version: {published}"
+
+
+def test_a_stamped_partial_run_is_completed_in_its_own_stamped_tag_by_the_next_run(env: Env) -> None:
+    """Issue 133: with the default stamp, run 2 backfills the missing platform into run 1's stamped tag and cascades the bare tag."""
+    other = other_platform(env.host)
+    both = (env.host, other)
+    broken = write_spec(env, platforms=both, override={other: "exit 3"}, build_timestamp="datetime")
+    plan1 = make_plan(env, broken)
+    stamped = json.loads(plan1.read_text())["versions"][0]["version"]
+    assert stamped.startswith(f"{VERSION}_"), stamped
+    assert prepare(env, broken, plan1, env.host, version=stamped).returncode == 0
+    assert prepare(env, broken, plan1, other, check=False, version=stamped).returncode == 1
+    result, summary = push(env, broken, plan1, both, stamped)
+    assert result.returncode == 1 and summary["versions"][0]["status"] == "partial", summary
+    assert {t for t in tags(env) if not t.startswith("__ocx")} == {stamped}
+
+    fixed = write_spec(env, platforms=both, build_timestamp="datetime")
+    plan2 = make_plan(env, fixed)
+    [entry] = json.loads(plan2.read_text())["versions"]
+    assert entry["kind"] == "backfill-partial" and entry["version"] == stamped, entry
+    assert entry["platforms"] == [other], entry
+    # write_spec rebuilds the source tarball with a new gzip mtime, so run 1's staged archive would fail the digest.
+    shutil.rmtree(env.tmp / "bundles")
+    shutil.rmtree(env.tmp / "work")
+    assert prepare(env, fixed, plan2, other, version=stamped).returncode == 0
+    result, summary = push(env, fixed, plan2, (other,), stamped)
+
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert {stamped, VERSION, "1", "latest"} <= tags(env), tags(env)
+    assert {p for p in both} == index_platforms(env, VERSION) == index_platforms(env, "latest")
 
 
 # ---------------------------------------------------------------------------

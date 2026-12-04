@@ -62,6 +62,7 @@ def write_spec(
     override: dict[str, str] | None = None,
     command: str | None = None,
     toolchain: bool = False,
+    build_timestamp: str = "none",
 ) -> Path:
     """A command-build spec; the recipe fixture and its `sbom-mode` sit beside it.
 
@@ -117,7 +118,7 @@ build:
 {tool}metadata:
   default: metadata.json
 cascade: true
-build_timestamp: none
+build_timestamp: {build_timestamp}
 versions:
   min: "{VERSION}"
 tests:

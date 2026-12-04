@@ -34,7 +34,7 @@ cases = 0
 label = "//:ocx_mirror_test"
 crate = "ocx_mirror"
 suite = "ocx_mirror"
-cases = 605
+cases = 606
 
 [[target]]
 label = "//:registry_spec_validation"
@@ -94,7 +94,7 @@ cases = 154
 label = "//crates/ocx_mirror_spec:ocx_mirror_spec_test"
 crate = "ocx_mirror_spec"
 suite = "ocx_mirror_spec"
-cases = 648
+cases = 659
 
 [[target]]
 label = "//crates/ocx_mirror_test_support:ocx_mirror_test_support_test"

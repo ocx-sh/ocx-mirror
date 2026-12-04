@@ -609,8 +609,11 @@ fn build_version_entries(
 
             // Backfill-partial when the bare upstream version already has at least
             // one platform tile on the registry but some declared platforms remain.
-            let version_on_registry = Version::parse(&rv.version)
-                .is_some_and(|v| all_tags.iter().any(|t| Version::parse(t).is_some_and(|tv| tv == v)));
+            // A stamped tag from a partial run counts too: filter rewrote `normalized_version` to it.
+            let version_on_registry = [&rv.version, &rv.normalized_version]
+                .iter()
+                .filter_map(|s| Version::parse(s))
+                .any(|v| all_tags.iter().any(|t| Version::parse(t).is_some_and(|tv| tv == v)));
             let kind = if version_on_registry && declared_platform_count > missing_platforms.len() {
                 PlanVersionKind::BackfillPartial
             } else {

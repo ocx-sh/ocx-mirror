@@ -90,6 +90,7 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_mirror_build_command.test_the_command_build_runs_validate_check_plan_prepare_push_and_publishes_the_installed_binary: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_check_plans_a_command_build_spec_and_exits_zero: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_a_recipe_failing_on_one_platform_records_missing_bundle_and_withholds_the_cascade: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_stamped_partial_run_is_completed_in_its_own_stamped_tag_by_the_next_run: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_a_cyclonedx_file_the_recipe_writes_is_attested_as_the_package_sbom: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_a_recipe_that_writes_no_sbom_gets_the_minimal_document_naming_the_source: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_a_non_cyclonedx_sbom_file_fails_the_leg_and_publishes_nothing: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
