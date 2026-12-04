@@ -37,11 +37,15 @@ ocx-mirror package sync <SPEC> [OPTIONS]
 | `--fail-fast` | off | Stop on first failure instead of continuing |
 | `--format <FMT>` | `plain` | Output format: `plain` (table + summary) or `json` |
 
+`package sync` refuses every [build](./mirror-yml.md#build) kind, a [`source.type: cargo`](./mirror-yml.md#cargo-source) spec and a `build.command` spec alike, with exit 64. A built package is produced on CI legs, so use [`pipeline plan`](#pipeline-plan), [`prepare`](#pipeline-prepare) and [`push`](#pipeline-push).
+
 With an [`sbom:`][spec-sbom] block, the sync attests one SBOM per pushed platform, in the order the block describes. It runs `sbom.command` in-process, for each platform with no upstream SBOM, before the push. The command runs with the operator's own trust. The environment filter [described for the command][spec-sbom-command] keeps the sync host's secrets out of its environment, but not from another process of the same user. An ambiguous upstream SBOM skips that version, and the sync exits 1 unless the version is already published.
 
 ## `package check` {#check}
 
 Dry-run alias for [`package sync`](#sync): identical discovery and filtering, no downloads, no pushes. Accepts the same arguments and flags as `package sync` (`--dry-run` is forced on).
+
+On a build spec, `package check` still works. It runs the same plan entry function, including its refusals, and downloads no build input beyond the `.crate` pre-read. It honours `--format`. It refuses `--version` and `--latest` with exit 64. Select versions with `versions:` in the spec instead.
 
 ```sh
 ocx-mirror package check <SPEC> [OPTIONS]
@@ -163,11 +167,11 @@ ocx-mirror package pipeline plan [OPTIONS]
 
 Alongside `new` (not yet published) and `backfill-partial` (published for some platforms, missing for others), a plan entry can carry kind `metadata-drift`: a published `(version, platform)` whose config blob no longer matches what the spec would publish today. Drift is only ever reported, never acted on — a version already scheduled as `new` or `backfill-partial` is never also reported as drifted, since its next push writes current metadata anyway.
 
-The JSON document is `schema_version: 4` and adds a `has_drift` flag alongside `has_new`:
+The JSON document is `schema_version: 5` and carries a `has_drift` flag alongside `has_new`:
 
 ```json
 {
-  "schema_version": 4,
+  "schema_version": 5,
   "has_new": true,
   "has_drift": false,
   "versions": [
@@ -223,7 +227,39 @@ ocx-mirror package pipeline prepare --version <V> [OPTIONS]
 | `--version <V>` | required | Version to prepare. Either the published tag (`3.29.0_20260610`, `slim-3.29.0_20260610`) or the bare upstream version it was stamped from (`3.29.0`). On a spec declaring [`variants`](./mirror-yml.md#variants) the bare form names one tag per variant, so it is **refused as ambiguous** — pass the tag. Rendering from `plan.json`? Fan out on [`versions[].version`](./plan-json.md), never `source_version`. |
 | `--spec <PATH>` | `./mirror.yml` | Path to the mirror spec file |
 | `--work-dir <DIR>` | `./.ocx-mirror` | Working directory for intermediate artifacts |
-| `--plan <PATH>` | — | A `plan.json` produced by [`pipeline plan`](#pipeline-plan). When set, tasks are built from the plan's resolved assets and the source is never queried — one crawl per pipeline run instead of one per prepare leg. A `metadata-drift` entry is not preparable — repair it with [`pipeline patch --metadata-only`](#pipeline-patch). |
+| `--plan <PATH>` | — | A `plan.json` produced by [`pipeline plan`](#pipeline-plan). When set, tasks are built from the plan's resolved assets and the source is never queried — one crawl per pipeline run instead of one per prepare leg. A `metadata-drift` entry is not preparable — repair it with [`pipeline patch --metadata-only`](#pipeline-patch). Optional for a cargo spec: without it, `prepare` resolves the entry through the same function `plan` uses, so the refusals are identical. |
+| `--platform <KEY>` | — | Prepare only the tasks whose full platform key is listed. Repeatable. See [Per-platform prepare](#pipeline-prepare-platform). |
+| `--bundles-dir <DIR>` | — | After a successful prepare, copy each prepared task into the flat layout that `test`, [`pipeline sbom`](#pipeline-sbom) and [`push`](#pipeline-push) read. See [Bundles directory](#pipeline-prepare-bundles). |
+
+#### Per-platform prepare {#pipeline-prepare-platform}
+
+`--platform` applies to archive and build kinds. A build entry fans out as one prepare per platform, so each build leg runs `prepare --platform <KEY>` on its own runner.
+
+| Case | Result |
+|------|--------|
+| An entry with `build`, or a build spec run without a plan, and no `--platform` | Exit 64. The message names `versions[].build` and says to pass `--platform`. |
+| A value that is not a `platforms:` key of the spec | Exit 64. |
+| `--platform` on an env source (`pylock`, `pypi`) | Exit 64. One invocation writes one `env-manifest.json` per version, and a filtered run would overwrite it. |
+| A listed key the entry does not need | A warning. |
+| No task left after filtering | Exit 0, nothing written. |
+
+`manifest.json` lists the bundles this invocation wrote, so with `--platform` it lists only those. A build task never resumes: it deletes its previous outputs and rebuilds on every invocation.
+
+Before any download, `prepare --plan` also checks the plan. Every `versions[].version` must match `^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$`, every platform must be a `platforms:` key, and every `requires` value must be one `prepare` implements. A violation exits 65 with `PlanError`. A spec with a build kind fed a plan whose entry lacks `versions[].build` (or `versions[].cargo` for a cargo build), or whose platform lacks `legs.<p>.build`, exits 65. Regenerate the plan with `schema_version` 5 or higher.
+
+#### Bundles directory {#pipeline-prepare-bundles}
+
+With `--bundles-dir DIR`, a successful prepare copies each task into `DIR`. `{V}` is the plan's `versions[].version` verbatim, and `{slug}` is the platform's [`platform_slug`](./plan-json.md#legs-fields).
+
+| Spec | Files written |
+|------|---------------|
+| Archive and build kinds | `bundle-{V}-{slug}.tar.xz` and `bundle-{V}-{slug}-metadata.json` |
+| Build kinds | `bundle-{V}-{slug}-build.json`, the build record |
+| With `sbom:` | `bundle-{V}-{slug}.asset-sha256.json`, the digest sidecar |
+| Cargo build with `sbom:` and no `sbom.command` | `bundle-{V}-{slug}.cdx.json` instead of the sidecar |
+| Env kinds | The version subtree as `{V}/…` |
+
+Same-named files are overwritten and nothing else in `DIR` is touched. A failed prepare writes nothing to `DIR`. Without `--bundles-dir`, the nested `--work-dir` layout is the only output.
 
 ### `package pipeline push` {#pipeline-push}
 
@@ -236,11 +272,12 @@ ocx-mirror package pipeline push --bundles-dir <DIR> --junit-dir <DIR> --write-s
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--spec <PATH>` | `./mirror.yml` | Path to the mirror spec file |
-| `--bundles-dir <DIR>` | required | Flat directory of `bundle-{V}-{platform_slug}.tar.xz` files, each with its sidecars `bundle-{V}-{platform_slug}-metadata.json` and, when the asset digest is recorded, `bundle-{V}-{platform_slug}.asset-sha256.json`. `prepare --work-dir` writes a nested `{V}/{platform_slug}/bundle.tar.xz` tree instead: flatten it as the generated workflow does, or download its artifact |
+| `--bundles-dir <DIR>` | required | Flat directory of `bundle-{V}-{platform_slug}.tar.xz` files, each with its sidecars `bundle-{V}-{platform_slug}-metadata.json` and, when the asset digest is recorded, `bundle-{V}-{platform_slug}.asset-sha256.json`. A build kind adds `bundle-{V}-{platform_slug}-build.json`. [`prepare --bundles-dir`](#pipeline-prepare-bundles) writes this layout. `prepare --work-dir` alone writes a nested `{V}/{platform_slug}/bundle.tar.xz` tree instead |
 | `--junit-dir <DIR>` | required | Directory containing `junit-{V}-{platform_slug}-{container_id}.xml` files |
 | `--write-summary <PATH>` | required | Path to write the `run-summary.json` output file |
 | `--sbom-dir <DIR>` | unset | Directory of [`pipeline sbom`](#pipeline-sbom) outputs, `<DIR>/<version>/<os>-<arch>.cdx.json`. Read only when the spec names `sbom.command` |
-| `--plan <FILE>` | unset | The `plan.json` the run resolved. It names each platform's upstream SBOM and downloaded asset. Required for a spec with an [`sbom:`][spec-sbom] block |
+| `--plan <FILE>` | unset | The `plan.json` the run resolved. It names each platform's upstream SBOM and downloaded asset. Required for a spec with an [`sbom:`][spec-sbom] block and for every [build](./mirror-yml.md#build) kind: exit 64 without it |
+| `--plan-sha256 <HEX>` | unset | Needs `--plan`. The expected sha256 of the plan file, 64 hex digits. Push checks it before anything is published and exits 65 on a mismatch or a malformed value. See [Plan integrity](#pipeline-push-plan-sha256) |
 
 With an [`sbom:`][spec-sbom] block, the push attests one SBOM per published (version, platform) with the spec's `sign:` signer. The source order is the upstream's own, then the `--sbom-dir` file, then the minimal generated document. A CycloneDX document is attached with `ocx package push --sign --sbom`. An SPDX one is attested after the push with `ocx package attest`. A spec with `sbom:` and no `--plan` exits 64, because without the plan a version with an upstream SBOM would get a generated one.
 
@@ -259,6 +296,41 @@ A spec with `sbom.command` and no `--sbom-dir` file for a pushed platform, where
 The summary also records `sbom_sources` per version.
 
 Exits 0 even when some versions fail — the summary records per-version outcomes. Exits 69 on registry unreachability mid-push, 74 on I/O failure reading JUnit/bundles or writing the summary. A transient push failure (exit 75) is retried with capped, jittered exponential backoff up to `concurrency.max_retries`, each attempt bounded by a timeout — see [`concurrency`][spec-concurrency] for the full policy.
+
+#### With `--plan` {#pipeline-push-plan}
+
+When `--plan` is given, the plan names the set of work push expects, so a missing leg is visible.
+
+- A missing or empty `--bundles-dir` counts as zero bundles, not an error. Every planned pair is then recorded as `missing_bundle`, `run-summary.json` is written, and the exit follows the verdict.
+- A build kind publishes only the `(version, platform)` pairs the plan lists for a non-drift entry. A bundle outside that set is ignored with a warning naming it.
+- Push re-validates the plan before any registry call: the `requires` values, the path safety of every version and platform, and each `versions[].cargo` field.
+
+#### Plan integrity {#pipeline-push-plan-sha256}
+
+`--plan-sha256` blocks one attack: a build or test leg, which runs upstream code while holding the forge's artifact token, rewriting `plan.json` in the shared store. Such a rewrite could add a version or tag, or drop a red platform so a partial version cascades. It could also alter the cargo values push writes as annotations. Compute the digest where the plan is created, and pass it to push through a channel the legs cannot write.
+
+The flag authenticates the plan only. Bundle bytes are bound by nothing stronger than the build record.
+
+#### Build records {#pipeline-push-build-record}
+
+For each build `(version, platform)` with a bundle, push parses `bundle-{V}-{slug}-build.json` and rejects unknown fields. The record binds the bundle, the plan and the spec against corruption, staleness and omission. It is not a tamper barrier, because all three travel in the same store. Either failure below withholds the version's cascade.
+
+Push also stamps each pushed build package with provenance annotations under `sh.ocx.mirror.`. Every build kind carries `sh.ocx.mirror.rev`, the mirror's `{version}+{sha8}` (the bare version when no commit is baked in), and `sh.ocx.mirror.build.kind`, `cargo` or `command`. A cargo build adds `sh.ocx.mirror.cargo.crate`, `.version`, `.cksum`, `.features` (sorted, comma-joined), `.no-default-features`, `.channel` and `.rustc`.
+
+#### `run-summary.json` failure reasons {#run-summary-reasons}
+
+Each entry of `platforms_failed` carries a `reason` slug. These slugs come from the build path:
+
+| Reason | Meaning |
+|--------|---------|
+| `missing_bundle` | A `(version, platform)` the plan declares has no bundle. Typical cause: a build leg failed. The version's cascade is withheld, and the next run backfills it. |
+| `build_record_missing` | A build bundle has no `-build.json`, or the file does not parse. |
+| `build_record_mismatch` | The build record disagrees with the plan or the bundle: another `version` or `platform`, a `kind` other than the spec's, a different `request_sha256`, a `sha256` that is not the bundle's, a cargo record without a valid `rustc` line, a command record that carries one, or an SBOM that disagrees with `sbom_sha256` (digest differs, the leg wrote one the record does not name, the record names one the leg did not leave, or a cargo build with `sbom:` left none). |
+
+The SBOM slugs listed [above](#pipeline-push) are recorded the same way.
+
+For a build without `sbom.command`, push attests the SBOM the build leg produced: `bundle-{V}-{slug}.cdx.json` for a cargo build, or the file a command script wrote to `OCX_MIRROR_BUILD_SBOM`. With `sbom.command`, push takes the `--sbom-dir` file as before.
+
 
 ### `package pipeline sbom` {#pipeline-sbom}
 
@@ -385,6 +457,8 @@ ocx-mirror package pipeline patch --metadata-only [OPTIONS]
 | `--max-version <VERSION>` | — | Highest published version to patch, exclusive. Compared on the version core, so it excludes every build stamp of the version it names. |
 
 Omitting `--version`, `--min-version`, and `--max-version` all at once patches every published version.
+
+`pipeline patch` refuses every [build](./mirror-yml.md#build) kind (cargo and command) with exit 64, because it has no build leg and cannot re-derive a built tree. The drift scan of `pipeline plan` skips build kinds for the same reason.
 
 **Only leaf tags are patched.** A cascade alias (`3.29`, `3.29.0` on a build-stamped mirror, `latest`) shares its leaf's child manifests and re-cascades from it automatically once the leaf is patched, so naming an alias in `--version` is a usage error rather than a silent no-op or a wasted duplicate run.
 
@@ -553,14 +627,14 @@ Codes align with BSD `sysexits.h`, shared with the `ocx` CLI. A code names the c
 | Code | Meaning | Raised by |
 |------|---------|-----------|
 | 0 | Success | — |
-| 1 | Pipeline execution failure (download, push, verify, republish, a cascade repair that could not run at all, or a failed post-patch / post-repair announce); for `registry sync`, one or more packages or sources failed under `on_error: continue`, a verbatim run did not copy every package, `ocx index sign` failed for a mirror-signed source, or a package failed to copy (digest mismatch, malformed manifest, a rejected push, source content missing, or a package document naming a README or logo the source tree does not serve) — each package's own code is in the report and the run continues per `on_error`; for `dist sync`, an `upload.identity` environment variable was unset or empty, one or more archives failed to download or verify, two releases rendered to the same `publish.layout` path, `select:` left no release at all, an upstream installer lacks a placeholder `publish.installers` fills, or an upload was rejected — no manifest is published in any of those cases | `sync`, `prepare`, `push`, `pipeline patch`, `pipeline cascade`, `pipeline sign`, `registry sync`, `dist sync` |
-| 64 | Usage error: hardcoded webhook URL, empty `tests:`, ambiguous shell, no `announce:` block, two specs sharing one directory, a spec outside `--repo-root`, an unparseable `--version`/`--min-version`/`--max-version`, a `--version` the registry does not publish or that names a cascade alias, or a credential-shaped key or malformed `sign:` block anywhere in `mirror.yml` (see the [`sign:`][spec-sign] shape rules); for `registry sync`, the same credential rule plus a missing or wrong `kind:`, or `sources[].index` carrying userinfo; the same three rules apply to `dist.yml` under `dist sync`, plus, for `dist sync`, an unknown or half-configured `OCX_AUTH_<slug>_TYPE` on the manifest or installer fetch; for `pipeline sbom`, a spec with no `sbom.command`, a `--tags` value outside the OCI tag grammar, or flags that fit none of its three forms | `sync`, `validate`, `pipeline generate ci`, `pipeline announce`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline sbom` |
-| 65 | Data error: for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` reference names a file over 64 KiB or one that is not UTF-8; spec validation failed, renderer drift (`--check`) — including a generated workflow left behind by a spec dropped from `--spec` — JUnit/plan/run-summary malformed, cascade findings remain; for `registry sync`, `registry.yml` validation failed (bad `target`/`destination`/`as:`/glob syntax, duplicate `as:`, a missing `{registry}` placeholder with more than one source, an expanded destination that fails the OCI grammar or collides with another package) or a source declared an index `format_version` newer than this build supports; for `dist sync`, `dist.yml` validation failed (empty `output`, a plaintext or userinfo-bearing `source`/`publish.base_url`, an unknown `publish.layout` placeholder, an invalid `publish.installers` template, a site value carrying a single quote, an installer path colliding with another path, an `Authorization` entry in `upload.headers`) or the upstream manifest declared a `schema` newer than this build supports; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names a file that is not a certificate bundle; for SBOMs, an invalid SBOM, one over 15 MiB, a digest mismatch, two candidates where one is required, a failed, timed-out or output-less `sbom.command`, a missing `--sbom-dir` file for a platform that needs one, or an upstream SPDX document for a package with OCX dependencies; in `mirror.yml`, an `sbom:` block without `sign:` or another key the load-time checks refuse; for `registry sync`, a `registry.yml` key the load-time checks refuse, and the served-index codes in [Exit codes of the served index][ref-served-exit] | all |
+| 1 | Pipeline execution failure (download, build, push, verify, republish, a cascade repair that could not run at all, or a failed post-patch / post-repair announce); for `registry sync`, one or more packages or sources failed under `on_error: continue`, a verbatim run did not copy every package, `ocx index sign` failed for a mirror-signed source, or a package failed to copy (digest mismatch, malformed manifest, a rejected push, source content missing, or a package document naming a README or logo the source tree does not serve) — each package's own code is in the report and the run continues per `on_error`; for `dist sync`, an `upload.identity` environment variable was unset or empty, one or more archives failed to download or verify, two releases rendered to the same `publish.layout` path, `select:` left no release at all, an upstream installer lacks a placeholder `publish.installers` fills, or an upload was rejected — no manifest is published in any of those cases | `sync`, `prepare`, `push`, `pipeline patch`, `pipeline cascade`, `pipeline sign`, `registry sync`, `dist sync` |
+| 64 | Usage error: hardcoded webhook URL, empty `tests:`, ambiguous shell, no `announce:` block, two specs sharing one directory, a spec outside `--repo-root`, an unparseable `--version`/`--min-version`/`--max-version`, a `--version` the registry does not publish or that names a cascade alias, or a credential-shaped key or malformed `sign:` block anywhere in `mirror.yml` (see the [`sign:`][spec-sign] shape rules); for `registry sync`, the same credential rule plus a missing or wrong `kind:`, or `sources[].index` carrying userinfo; the same three rules apply to `dist.yml` under `dist sync`, plus, for `dist sync`, an unknown or half-configured `OCX_AUTH_<slug>_TYPE` on the manifest or installer fetch; for `pipeline sbom`, a spec with no `sbom.command`, a `--tags` value outside the OCI tag grammar, or flags that fit none of its three forms; for `pipeline prepare`, an entry with `build` and no `--platform`, a `--platform` value that is not a `platforms:` key, or `--platform` on an env source; for `pipeline push`, a build kind or a spec with `sbom:` without `--plan`; for `package sync` and `pipeline patch`, a spec with any build kind (`source.type: cargo` or `build.command`) | `sync`, `validate`, `pipeline generate ci`, `pipeline announce`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline sbom`, `pipeline prepare`, `pipeline push` |
+| 65 | Data error: for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` reference names a file over 64 KiB or one that is not UTF-8; spec validation failed, renderer drift (`--check`) — including a generated workflow left behind by a spec dropped from `--spec` — JUnit/plan/run-summary malformed, cascade findings remain; for `registry sync`, `registry.yml` validation failed (bad `target`/`destination`/`as:`/glob syntax, duplicate `as:`, a missing `{registry}` placeholder with more than one source, an expanded destination that fails the OCI grammar or collides with another package) or a source declared an index `format_version` newer than this build supports; for `dist sync`, `dist.yml` validation failed (empty `output`, a plaintext or userinfo-bearing `source`/`publish.base_url`, an unknown `publish.layout` placeholder, an invalid `publish.installers` template, a site value carrying a single quote, an installer path colliding with another path, an `Authorization` entry in `upload.headers`) or the upstream manifest declared a `schema` newer than this build supports; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names a file that is not a certificate bundle; for SBOMs, an invalid SBOM, one over 15 MiB, a digest mismatch, two candidates where one is required, a failed, timed-out or output-less `sbom.command`, a missing `--sbom-dir` file for a platform that needs one, or an upstream SPDX document for a package with OCX dependencies; in `mirror.yml`, an `sbom:` block without `sign:` or another key the load-time checks refuse; for a cargo build (`CargoError`), any index or `.crate` refusal: an unparseable index line, a duplicate version, a `config.json` without `dl`, a forbidden archive entry type, a `.crate` over 50 MiB or missing at plan or prepare, a crate with no binaries, a missing `Cargo.lock`, or a toolchain file the channel resolution refuses; for a build plan, a `--plan-sha256` mismatch, an unimplemented `requires` value, a path-unsafe version, an unknown platform, or a plan for a build spec that lacks `versions[].build` (or `versions[].cargo` for a cargo build) or a `legs.<p>.build`; for `registry sync`, a `registry.yml` key the load-time checks refuse, and the served-index codes in [Exit codes of the served index][ref-served-exit] | all |
 | 69 | Upstream source or target registry unreachable; Discord 5xx / timeout; for `registry sync`, a source's index tree could not be fetched (unreachable, an unparseable or hostless base URL, or a host refused by the SSRF floor), a root's `repository` pointer was unparseable or SSRF-refused, or the destination registry answered a blob-presence probe without a definite yes or no, aborting the whole run; for the upstream SBOM of a version, a refused host, a failed transfer or a non-success status; for `dist sync`, the upstream `dist.json` could not be fetched or parsed, or its body exceeded the 8 MiB cap, or an upstream installer or a `publish.installers` site value could not be fetched or read; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `sync`, `check`, `plan`, `push`, `notify`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline sbom` |
 | 74 | I/O error: template render or file write failure; for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` `file://` or `env://` reference has nothing to read; for `registry sync`, a local write into the served index tree failed (root document, `c/index.json`, `config.json`, a dispatch object, a README/logo object or its removal, or `--repair-catalog`), the served tree could not be read to learn whether it is signed (the check fails closed), or staging or swapping the new tree failed; for `dist sync`, a write into `output:` failed (an archive, `dist.json`, or a snapshot); for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` names an unreadable file | `pipeline generate ci`, `push`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
 | 75 | Transient failure, retried automatically with capped, jittered backoff and surfaced only once retries are exhausted — either a plain registry push retry (see [`pipeline push`](#pipeline-push)) or a signing child's (`ocx package push --sign` / `ocx package sign`) transient failure, a transparency-log (Rekor) outage included — carried through unchanged from the `ocx` child's own classified exit | `sync`, `push`, `pipeline patch`, `pipeline sign` |
 | 77 | Discord 401/403 — webhook secret likely rotated; also a permission refusal during signing, carried through unchanged from the `ocx` child; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `pipeline notify`, `sync`, `push`, `pipeline patch`, `pipeline sign` |
-| 78 | Config error during signing — carried through unchanged from the `ocx` child's own classified exit; also, for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` reference the grammar refuses; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` holds inline text that is not a certificate bundle; for `registry sync`, `--adopt-served-index` with no `index_sign` or with a verbatim source (`adopt_served_index_refused`), and see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`; the CA gate: all |
+| 78 | Config error during signing — carried through unchanged from the `ocx` child's own classified exit; also, for `registry sync`, `pipeline sign`, and `dist sync`'s manifest and installer fetch, an `OCX_AUTH_<slug>_{USER,TOKEN}` reference the grammar refuses; for every command, the startup CA gate — `OCX_EXTRA_CA_CERTS` holds inline text that is not a certificate bundle; for a build leg (`BuildEnvironment`), `rustup` or `cargo-cyclonedx` not on `PATH`, or an ancestor `Cargo.toml` or `.cargo/config` above the work directory; for `registry sync`, `--adopt-served-index` with no `index_sign` or with a verbatim source (`adopt_served_index_refused`), and see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign`, `registry sync`, `dist sync`, `pipeline prepare`; the CA gate: all |
 | 79 | Spec file not found; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | all |
 | 80 | Authentication failure during signing — carried through unchanged from the `ocx` child's own classified exit | `sync`, `push`, `pipeline patch`, `pipeline sign` |
 | 81 | Policy block during signing — a signing offline-refusal (`--offline`) or another local safeguard, carried through unchanged from the `ocx` child; loosen the flag or pass `--force` where `ocx` offers it; for `registry sync`, see [Exit codes of the served index][ref-served-exit] | `sync`, `push`, `pipeline patch`, `pipeline sign` |

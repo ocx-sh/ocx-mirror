@@ -1,0 +1,13 @@
+[package]
+name = "fixture-tool"
+version = "0.1.0"
+edition = "2021"
+description = "Bin fixture crate: prints its version"
+license = "Apache-2.0"
+
+[[bin]]
+name = "fixture-tool"
+path = "src/main.rs"
+
+[dependencies]
+fixture-dep = "0.1.0"

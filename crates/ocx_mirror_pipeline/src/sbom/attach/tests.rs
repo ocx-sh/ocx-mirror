@@ -136,6 +136,52 @@ async fn upstream_wins_over_a_present_sbom_dir_file_and_is_attested_byte_for_byt
 }
 
 #[tokio::test]
+async fn a_leg_document_needs_no_command_and_no_sbom_dir_and_is_stamped_like_one() {
+    let cfg = config("{}");
+    let mut req = request(Some(&cfg), None);
+    req.leg_document = Some(cdx(&[("ocx-mirror:sbom-source", "upstream"), ("keep", "me")]));
+    let prepared = prepare_with(&req, no_fetch).await.expect("prepared").expect("some");
+    assert_eq!(prepared.source, SbomSource::Command);
+    assert_eq!(
+        properties(&prepared.document),
+        vec![
+            ("keep".to_string(), "me".to_string()),
+            ("ocx-mirror:sbom-source".to_string(), "command".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_non_cyclonedx_leg_document_is_refused_naming_the_build() {
+    let cfg = config("{}");
+    let mut req = request(Some(&cfg), None);
+    req.leg_document = Some(spdx());
+    let error = prepare_with(&req, no_fetch).await.expect_err("refused");
+    assert!(matches!(error, MirrorError::SbomInvalid(_)), "{error:?}");
+    assert!(error.to_string().contains("written by the build"), "{error}");
+}
+
+#[tokio::test]
+async fn upstream_wins_over_a_leg_document() {
+    let cfg = config("{}");
+    let mut req = request(Some(&cfg), None);
+    req.leg_document = Some(cdx(&[]));
+    req.sbom = Some(SbomRef::Verified {
+        url: "https://example.com/up.cdx.json".into(),
+        sha256: "abc".into(),
+    });
+    let upstream = cdx(&[]);
+    let prepared = prepare_with(&req, |_, _| {
+        let bytes = upstream.clone();
+        async move { validate_document(bytes, "upstream") }
+    })
+    .await
+    .expect("prepared")
+    .expect("some");
+    assert_eq!(prepared.source, SbomSource::Upstream);
+}
+
+#[tokio::test]
 async fn the_sbom_dir_file_loses_every_mirror_property_and_gets_the_push_owned_source() {
     let dir = tempfile::tempdir().expect("dir");
     put(

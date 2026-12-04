@@ -1,0 +1,17 @@
+# expect: cargo.bins[0]
+# expect: invalid bin name "con"
+# expect: Windows device name
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  bins: [con]
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

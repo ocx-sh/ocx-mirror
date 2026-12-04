@@ -55,6 +55,7 @@ pub fn offline_task(spec_dir: &Path, bin_scan: BinScanMode, libc_lint: bool) -> 
         },
         variant: None,
         sbom: None,
+        build: None,
     }
 }
 
@@ -102,6 +103,17 @@ pub async fn prepare_full_env(
     task_dir: &Path,
     extra: &[(&'static str, Option<&str>)],
 ) -> Result<PreparedBundle> {
+    prepare_full_env_with(task, task_dir, extra, &crate::orchestrator::HostBuilds::default()).await
+}
+
+/// [`prepare_full_env`] with the build executor the run uses.
+#[cfg(unix)]
+pub async fn prepare_full_env_with(
+    task: &MirrorTask,
+    task_dir: &Path,
+    extra: &[(&'static str, Option<&str>)],
+    builds: &dyn crate::orchestrator::BuildExecutor,
+) -> Result<PreparedBundle> {
     // Reqwest builds its TLS stack lazily on first `Client::new` and panics
     // with "No provider set" if none is registered — even though the staged
     // asset means no request is ever made. Without this the test is green
@@ -129,6 +141,7 @@ pub async fn prepare_full_env(
         &Semaphore::new(1),
         &Semaphore::new(1),
         1,
+        builds,
     )
     .await
 }

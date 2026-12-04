@@ -9,8 +9,8 @@
 
 use std::fmt;
 
-use serde::Deserialize;
 use serde::de;
+use serde::{Deserialize, Serialize};
 
 use super::tests_config::TestEntry;
 
@@ -82,7 +82,8 @@ impl ContainerConfig {
 /// bootstrap `ocx` alone: a repository tool with no build for the runner's
 /// platform would otherwise exit 78 on a bare pull. Share one definition across
 /// platforms with a YAML anchor.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToolchainConfig {
     /// Path to an `ocx.toml`, relative to the repository root.
@@ -146,6 +147,9 @@ pub struct PlatformConfig {
     /// docker and never see the host project).
     #[serde(default)]
     pub toolchain: Option<ToolchainConfig>,
+    /// Per-platform build override (`platforms.<p>.build`).
+    #[serde(default)]
+    pub build: Option<PlatformBuildOverride>,
     /// Per-platform test override. When set, replaces the top-level `tests:`
     /// list entirely for this platform — no partial merge.
     #[serde(default)]
@@ -188,6 +192,44 @@ impl PlatformConfig {
             "bash"
         }
     }
+}
+
+/// `platforms.<p>.build`: a present field replaces the top-level `build:` one
+/// entirely, never merged.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformBuildOverride {
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_opt_runner")]
+    pub runner: Option<Vec<String>>,
+    #[serde(default)]
+    pub toolchain: Option<ToolchainConfig>,
+}
+
+/// The top-level `build:` block shared by every build kind.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildConfig {
+    /// Argv of a command build; refused for cargo (spec validation refuses it).
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
+    /// Build host label set.
+    #[serde(default, deserialize_with = "deserialize_opt_runner")]
+    pub runner: Option<Vec<String>>,
+    #[serde(default)]
+    pub toolchain: Option<ToolchainConfig>,
+    #[serde(default = "default_build_timeout_seconds")]
+    pub timeout_seconds: u64,
+}
+
+fn default_build_timeout_seconds() -> u64 {
+    3600
+}
+
+/// `runner:` on an optional field: same one-label-or-list spelling.
+fn deserialize_opt_runner<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<String>>, D::Error> {
+    deserialize_runner(deserializer).map(Some)
 }
 
 /// Deserialize `runner:` from either a single label or a list of labels.

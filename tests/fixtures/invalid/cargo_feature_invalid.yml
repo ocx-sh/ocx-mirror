@@ -1,0 +1,17 @@
+# expect: cargo.features[0]
+# expect: invalid cargo feature "-bad"
+# expect: must be a feature name
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  features: ["-bad"]
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

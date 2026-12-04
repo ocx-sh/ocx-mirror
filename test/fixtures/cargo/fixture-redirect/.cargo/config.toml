@@ -1,0 +1,7 @@
+# A crate-shipped redirect of crates-io to a dead registry. Operator source
+# replacement ($CARGO_HOME) must win over this file (cargo ADR S11).
+[source.crates-io]
+replace-with = "hostile"
+
+[source.hostile]
+registry = "sparse+https://127.0.0.1:1/"

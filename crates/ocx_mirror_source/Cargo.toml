@@ -1,6 +1,6 @@
 [package]
 name = "ocx_mirror_source"
-description = "Upstream version discovery for ocx-mirror: the GitHub Releases, url_index, pylock and PyPI Simple API adapters, the generator runner and the per-platform asset resolver"
+description = "Upstream version discovery for ocx-mirror: the GitHub Releases, url_index, pylock, PyPI Simple API and cargo sparse-index adapters, the generator runner and the per-platform asset resolver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,16 +20,21 @@ ocx_oci.workspace = true
 ocx_package.workspace = true
 ocx_python.workspace = true
 anyhow.workspace = true
+cargo_toml.workspace = true
+flate2.workspace = true
 http.workspace = true
 log.workspace = true
 octocrab.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 schemars = { workspace = true, optional = true }
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tokio.workspace = true
 tower-service.workspace = true
 url.workspace = true

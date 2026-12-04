@@ -13,6 +13,10 @@
 #[path = "tests/support.rs"]
 mod support;
 
+#[path = "tests/build_task.rs"]
+mod build_task;
+#[path = "tests/cli_flags.rs"]
+mod cli_flags;
 #[path = "tests/plan_based.rs"]
 mod plan_based;
 #[path = "tests/pylock_env.rs"]

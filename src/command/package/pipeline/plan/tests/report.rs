@@ -11,9 +11,9 @@ use super::support::*;
 // exercised via integration tests once execute() is implemented.
 
 #[test]
-fn plan_report_serializes_schema_version_4() {
+fn plan_report_serializes_schema_version_5() {
     // §3.5: JSON output format matches design spec §2.2 schema.
-    // schema_version 4 since the plan carries a per-asset digest, the
+    // schema_version 5 (v4 added) the plan carries a per-asset digest, the
     // per-platform legs map and the resolved version window, on top of v3's
     // metadata-drift kind and has_drift gate.
     let report = PlanReport {

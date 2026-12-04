@@ -1,0 +1,17 @@
+# expect: python: not supported for source.type 'cargo'
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+python:
+  version: "3.13.1"
+  abi: cp313
+  interpreter_package: "ocx.sh/python/cpython:3.13.1"
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

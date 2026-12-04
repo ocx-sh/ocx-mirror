@@ -65,6 +65,11 @@ pub struct AttachRequest<'a> {
     /// `metadata.timestamp` of a generated document: the build timestamp the
     /// push records. `None` stamps the current time.
     pub build_timestamp: Option<String>,
+    /// The CycloneDX document a build leg left beside its bundle, already read
+    /// under the size cap and checked against the leg's recorded digest. Used
+    /// when no upstream document exists; it takes the place of the `--sbom-dir`
+    /// file, and is validated and stamped the same way.
+    pub leg_document: Option<Vec<u8>>,
 }
 
 impl<'a> AttachRequest<'a> {
@@ -90,6 +95,7 @@ impl<'a> AttachRequest<'a> {
             dependencies: Vec::new(),
             manifest_digest: None,
             build_timestamp: None,
+            leg_document: None,
         }
     }
 }
@@ -266,9 +272,10 @@ where
     // The file is read only when a command was promised and nothing upstream
     // supplies the document: a spec without `sbom.command` has no `sbom` job,
     // so there is nothing in `--sbom-dir` it may trust.
-    let command_bytes = match (&request.sbom, config.command.is_some()) {
-        (None, true) => Some(read_command_document(request).await?),
-        _ => None,
+    let (command_bytes, origin) = match (&request.sbom, &request.leg_document, config.command.is_some()) {
+        (None, Some(bytes), _) => (Some(bytes.clone()), "written by the build"),
+        (None, None, true) => (Some(read_command_document(request).await?), "written by the sbom job"),
+        _ => (None, ""),
     };
     let (document, source) = match select_source(Available {
         upstream: request.sbom.is_some(),
@@ -281,10 +288,10 @@ where
         }
         SbomSource::Command => {
             let bytes = command_bytes.expect("selected because present");
-            let document = validate_document(bytes, "written by the sbom job")?;
+            let document = validate_document(bytes, origin)?;
             if document.format != SbomFormat::CycloneDx {
                 return Err(MirrorError::SbomInvalid(format!(
-                    "sbom for {} {} is not CycloneDX: the sbom job must write CycloneDX JSON",
+                    "sbom for {} {} is not CycloneDX: the document {origin} must be CycloneDX JSON",
                     request.version, request.platform
                 )));
             }

@@ -96,6 +96,26 @@ metadata:
 }
 
 #[test]
+fn effective_variants_of_a_cargo_spec_is_the_single_default_without_patterns() {
+    let yaml = r#"
+name: tool
+target: {registry: ocx.sh, repository: tool}
+source: {type: cargo}
+bin_scan: verify
+metadata: {default: metadata/tool.json}
+"#;
+    let spec: MirrorSpec = serde_yaml_ng::from_str(yaml).unwrap();
+    let variants = spec.effective_variants();
+    assert_eq!(variants.len(), 1);
+    assert!(variants[0].name.is_none());
+    assert!(variants[0].is_default);
+    assert!(variants[0].assets.patterns.is_empty());
+    assert!(variants[0].asset_type.is_none());
+    assert!(variants[0].metadata.is_some());
+    assert_eq!(variants[0].bin_scan, BinScanMode::Verify);
+}
+
+#[test]
 fn effective_variants_unnamed_default_with_named_variant() {
     let yaml = r#"
 name: cpython

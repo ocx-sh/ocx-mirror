@@ -15,6 +15,12 @@ mod support;
 
 #[path = "tests/bin_scan.rs"]
 mod bin_scan;
+#[path = "tests/build.rs"]
+mod build;
+#[path = "tests/build_files.rs"]
+mod build_files;
+#[path = "tests/command_build.rs"]
+mod command_build;
 #[path = "tests/expected_pins.rs"]
 mod expected_pins;
 #[path = "tests/libc_lint.rs"]

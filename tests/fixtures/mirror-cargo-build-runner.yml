@@ -1,0 +1,32 @@
+# Mirror spec: build hosts differ from test hosts (`build.runner`, with a per-platform override).
+name: ripgrep
+target:
+  registry: ocx.sh
+  repository: ripgrep
+
+source:
+  type: cargo
+  crate: ripgrep
+
+cargo:
+  bins: [rg]
+
+build:
+  runner: ubuntu-24.04
+
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: rg --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+  linux/arm64:
+    runner: ubuntu-24.04-arm
+  darwin/arm64:
+    runner: macos-latest
+    build:
+      runner: macos-14

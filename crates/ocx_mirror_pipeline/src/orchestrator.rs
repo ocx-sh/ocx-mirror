@@ -23,6 +23,7 @@ use super::package;
 use super::progress;
 use super::push;
 use super::verify;
+use crate::build::{BuildOutcome, BuildStep};
 use crate::ocx_cli::create;
 use crate::ocx_cli::resolve_ocx_binary;
 use crate::ocx_cli::sign::{ResolvedSign, invoke_sign_reference};
@@ -30,8 +31,12 @@ use ocx_mirror_error::MirrorError;
 use ocx_mirror_spec::version_platform_map::VersionPlatformMap;
 use ocx_mirror_spec::{BinScanMode, MetadataConfig, MirrorSpec, SbomConfig};
 
-use crate::sbom::attach::{read_asset_sha256, record_asset_sha256};
+use crate::sbom::attach::{asset_sha256_path, read_asset_sha256, record_asset_sha256};
 use crate::sbom::command::{SbomCommandContext, run_sbom_command, sbom_relative_path};
+
+mod build_exec;
+mod build_files;
+pub use build_exec::{BuildExecutor, HostBuilds};
 
 /// A task that completed the prepare phase (download + verify + bundle).
 struct PreparedTask {
@@ -50,6 +55,8 @@ pub(crate) struct PreparedBundle {
     /// sha256 (hex) of the asset as downloaded; recorded only for a spec with
     /// `sbom:`, where the minimal SBOM names it.
     pub asset_sha256: Option<String>,
+    /// What the build step reported; `None` for a download.
+    pub built: Option<BuildOutcome>,
 }
 
 /// Outcome of the prepare phase for a single task.
@@ -356,6 +363,7 @@ pub async fn prepare_version(
     work_dir: &Path,
     http_client: &reqwest::Client,
     concurrency: &ConcurrencyParams,
+    builds: Arc<dyn BuildExecutor>,
 ) -> Result<VersionManifest, MirrorError> {
     let version = one_version_per_run(tasks)?;
     let download_sem = Arc::new(Semaphore::new(concurrency.max_downloads));
@@ -372,6 +380,7 @@ pub async fn prepare_version(
         let bd_sem = bundle_sem.clone();
         let client = http_client.clone();
         let progress = progress.clone();
+        let builds = builds.clone();
 
         join_set.spawn(async move {
             let spinner = progress.spinner(format!("{} {}", task.normalized_version, task.platform));
@@ -384,6 +393,7 @@ pub async fn prepare_version(
                     &dl_sem,
                     &bd_sem,
                     compression_threads,
+                    builds.as_ref(),
                 ))
                 .await;
             (i, result)
@@ -407,14 +417,28 @@ pub async fn prepare_version(
     // Convert outcomes to bundle entries; propagate the first failure.
     let mut bundles = Vec::with_capacity(tasks.len());
     for (i, result) in outcomes {
-        let PreparedBundle { bundle_path, .. } = result.map_err(|e| {
-            MirrorError::ExecutionFailed(vec![format!("prepare failed for {}: {e:#}", tasks[i].platform)])
+        let PreparedBundle { bundle_path, built, .. } = result.map_err(|e| {
+            // A build's failure keeps its own exit code (78 for the build
+            // environment, 65 for a refused crate), not the generic 1.
+            match e.downcast::<MirrorError>() {
+                Ok(error) if tasks[i].build.is_some() => error,
+                Ok(error) => {
+                    MirrorError::ExecutionFailed(vec![format!("prepare failed for {}: {error:#}", tasks[i].platform)])
+                }
+                Err(e) => {
+                    MirrorError::ExecutionFailed(vec![format!("prepare failed for {}: {e:#}", tasks[i].platform)])
+                }
+            }
         })?;
 
         let size_bytes = tokio::fs::metadata(&bundle_path).await.map(|m| m.len()).unwrap_or(0);
 
         let sha256 = compute_sha256(&bundle_path).await?;
         let platform_slug = tasks[i].platform.ascii_segments().join("_");
+        if let (Some(step), Some(outcome)) = (&tasks[i].build, &built) {
+            let dir = task_dir(work_dir, &tasks[i].normalized_version, &tasks[i].platform);
+            build_files::write_record(&dir, &tasks[i], step, &sha256, outcome).await?;
+        }
 
         bundles.push(BundleEntry {
             platform_slug,
@@ -565,6 +589,7 @@ pub async fn execute_mirror(
                     &dl_sem,
                     &bd_sem,
                     compression_threads,
+                    &HostBuilds::default(),
                 ))
                 .await
             {
@@ -781,6 +806,10 @@ pub fn task_dir(work_dir: &Path, version: &str, platform: &ocx_oci::Platform) ->
 /// created again. The publisher-declared digest is the exception to all of
 /// this: it reads the downloaded archive rather than the tree, so the resume
 /// re-checks it and refuses outright when the archive is gone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same orthogonal services as execute_mirror plus the build executor; a params struct only relocates the list"
+)]
 pub(crate) async fn prepare_task(
     task: &MirrorTask,
     task_dir: &Path,
@@ -789,7 +818,14 @@ pub(crate) async fn prepare_task(
     download_sem: &Semaphore,
     bundle_sem: &Semaphore,
     compression_threads: u32,
+    builds: &dyn BuildExecutor,
 ) -> Result<PreparedBundle> {
+    // A build kind never resumes. Its previous outputs go before
+    // anything reads the directory, so a leftover bundle cannot be adopted.
+    let building = task.build.as_ref();
+    if building.is_some() {
+        remove_build_outputs(task_dir).await?;
+    }
     tokio::fs::create_dir_all(task_dir).await?;
 
     let archive_path = task_dir.join(&task.asset_name);
@@ -800,12 +836,23 @@ pub(crate) async fn prepare_task(
     // working directory), and that `ocx package push --metadata` then reads.
     let sidecar_path = task_dir.join("metadata.json");
 
-    let Some(config) = &task.metadata_config else {
-        anyhow::bail!("no metadata configuration provided in spec");
-    };
     // Resolved before the download so a spec that does not parse fails before
     // a byte moves.
-    let authoring = package::resolve_metadata(config, &task.platform.to_string(), &task.spec_dir)?;
+    let configured = match &task.metadata_config {
+        Some(config) => Some(package::resolve_metadata(
+            config,
+            &task.platform.to_string(),
+            &task.spec_dir,
+        )?),
+        None => None,
+    };
+    let authoring = match (configured, building) {
+        (configured, Some(BuildStep::Cargo(cargo))) => build_files::cargo_authoring(configured, cargo)?,
+        (Some(authoring), _) => authoring,
+        (None, _) => anyhow::bail!("no metadata configuration provided in spec"),
+    };
+    // A cargo build fetches its own source; every other task downloads an asset.
+    let downloads = !matches!(building, Some(BuildStep::Cargo(_)));
     // Create's `--metadata` input, and the resume key: the compiled sidecar is
     // only this run's answer when create compiled it from these exact bytes.
     let authoring_path = task_dir.join("authoring-metadata.json");
@@ -817,7 +864,8 @@ pub(crate) async fn prepare_task(
     let command_document = sbom_document_path(task, task_dir);
     let command_pending = command_config.is_some() && !command_document.exists();
 
-    if bundle_path.exists()
+    if building.is_none()
+        && bundle_path.exists()
         && sidecar_path.exists()
         && !command_pending
         && tokio::fs::read_to_string(&authoring_path)
@@ -867,6 +915,7 @@ pub(crate) async fn prepare_task(
             bundle_path,
             metadata,
             asset_sha256,
+            built: None,
         });
     }
 
@@ -882,8 +931,8 @@ pub(crate) async fn prepare_task(
         _ => {}
     }
 
-    // --- Download phase (I/O-bound) ---
-    {
+    // --- Download phase (I/O-bound); a build fetches its own source in the bundle phase ---
+    if downloads {
         let _permit = download_sem.acquire().await.expect("semaphore closed");
 
         // Download
@@ -912,9 +961,9 @@ pub(crate) async fn prepare_task(
 
     // Of the bytes downloaded and verified above: the minimal SBOM names them,
     // and a publisher-declared digest (already enforced) is only a cross-check.
-    let asset_sha256 = match task.sbom {
-        Some(_) => Some(compute_sha256(&archive_path).await?),
-        None => None,
+    let asset_sha256 = match (task.sbom.as_ref(), downloads) {
+        (Some(_), true) => Some(compute_sha256(&archive_path).await?),
+        _ => None,
     };
 
     // --- Bundle phase (CPU-bound) ---
@@ -922,25 +971,39 @@ pub(crate) async fn prepare_task(
     // Extraction and create share one permit: create reads the tree extraction
     // just wrote, so releasing in between would only widen the window in which
     // an extracted tree occupies disk without letting any other task progress.
-    let metadata = {
-        let _permit = bundle_sem.acquire().await.expect("semaphore closed");
-
+    let _permit = bundle_sem.acquire().await.expect("semaphore closed");
+    let bundled: Result<(Metadata, Option<BuildOutcome>)> = async {
         progress::set_stage(spinner, "Bundling", &task.normalized_version, &task.platform);
 
-        let ap = archive_path.clone();
-        let cd = content_dir.clone();
-        let asset_type = task.asset_type.clone();
-        let an = task.asset_name.clone();
-        tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(async {
-                if cd.exists() {
-                    let _ = tokio::fs::remove_dir_all(&cd).await;
-                }
-                tokio::fs::create_dir_all(&cd).await?;
-                package::extract(&ap, &cd, &asset_type, &an).await
+        // A command build reads the extracted asset from `source/`; a download
+        // is the package itself, so it lands in `content/`.
+        let command = matches!(building, Some(BuildStep::Command(_)));
+        if downloads {
+            let ap = archive_path.clone();
+            let cd = if command {
+                task_dir.join("source")
+            } else {
+                content_dir.clone()
+            };
+            let asset_type = task.asset_type.clone();
+            let an = task.asset_name.clone();
+            tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(async {
+                    if cd.exists() {
+                        let _ = tokio::fs::remove_dir_all(&cd).await;
+                    }
+                    tokio::fs::create_dir_all(&cd).await?;
+                    package::extract(&ap, &cd, &asset_type, &an).await
+                })
             })
-        })
-        .await??;
+            .await??;
+        }
+        // `content/` is the tree `ocx package create` reads; the build leaves
+        // `source/`, `work/` and `target/` beside it, removed after the bundle.
+        let built = match building {
+            Some(build) => Some(builds.execute(build, task_dir).await?),
+            None => None,
+        };
 
         // Issue #51: a tar or zip member keeps whatever mode upstream shipped, and
         // some upstreams ship their interface binary at 0644 (PowerShell's `pwsh`).
@@ -1009,14 +1072,63 @@ pub(crate) async fn prepare_task(
         // Best-effort: the bundle is written, and a leftover tree is only disk.
         let _ = tokio::fs::remove_dir_all(&content_dir).await;
 
-        metadata
-    }; // bundle permit released
+        Ok((metadata, built))
+    }
+    .await;
+    drop(_permit); // bundle permit released
+    // Success or failure, a build's scratch is not kept.
+    if building.is_some() {
+        remove_build_scratch(task_dir).await;
+    }
+    let (metadata, built) = bundled?;
 
     Ok(PreparedBundle {
         bundle_path,
         metadata,
         asset_sha256,
+        built,
     })
+}
+
+/// The directories a build leaves behind, all disposable once the bundle exists.
+const BUILD_SCRATCH: [&str; 4] = ["source", "work", "target", "content"];
+
+/// Everything a previous build of this task wrote.
+async fn remove_build_outputs(task_dir: &Path) -> Result<()> {
+    let bundle = task_dir.join("bundle.tar.xz");
+    let files = [
+        bundle.clone(),
+        task_dir.join("metadata.json"),
+        task_dir.join("build.json"),
+        task_dir.join("bundle.cdx.json"),
+        task_dir.join("sbom.cdx.json"),
+        task_dir.join("authoring-metadata.json"),
+        asset_sha256_path(&bundle),
+    ];
+    for file in files {
+        match tokio::fs::remove_file(&file).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("failed to remove {}", file.display()));
+            }
+            _ => {}
+        }
+    }
+    for dir in BUILD_SCRATCH {
+        match tokio::fs::remove_dir_all(task_dir.join(dir)).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("failed to remove {}", task_dir.join(dir).display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Best-effort: a leftover build tree is only disk.
+async fn remove_build_scratch(task_dir: &Path) {
+    for dir in BUILD_SCRATCH {
+        let _ = tokio::fs::remove_dir_all(task_dir.join(dir)).await;
+    }
 }
 
 /// The spec's `sbom.command` when this task runs it in-process: a local sync,

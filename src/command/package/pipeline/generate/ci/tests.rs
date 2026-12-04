@@ -15,6 +15,8 @@ mod support;
 
 #[path = "tests/backfill.rs"]
 mod backfill;
+#[path = "tests/build_legs.rs"]
+mod build_legs;
 #[path = "tests/container_legs.rs"]
 mod container_legs;
 #[path = "tests/credentials.rs"]

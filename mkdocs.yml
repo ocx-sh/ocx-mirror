@@ -57,6 +57,9 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Getting Started: getting-started.md
+  - Build from source: build-from-source.md
+  - Run without GitHub: non-github-ci.md
+  - Corporate cargo registries: corporate-cargo.md
   - Reference:
       - mirror.yml: reference/mirror-yml.md
       - registry.yml: reference/registry-yml.md

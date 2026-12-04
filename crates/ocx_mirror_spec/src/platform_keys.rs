@@ -12,6 +12,8 @@
 
 use ocx_oci::Platform;
 
+use crate::wheels::libc_feature;
+
 /// The repository basename of a container image, with the registry prefix and
 /// the tag stripped (`docker.io/library/alpine:3.20` → `alpine`).
 ///
@@ -121,6 +123,29 @@ pub fn platform_key_slug(key: &str) -> String {
         .unwrap_or_else(|_| key.replace('/', "_"))
 }
 
+/// The Rust target triple a platform key builds for (`adr_cargo_source_kind.md` C8).
+///
+/// `None` for a key outside the six supported `os/arch` pairs, an unparseable
+/// key, or a libc feature on darwin or windows. Linux without a libc feature
+/// means gnu (the cargo-dist default).
+pub fn rust_target_triple(key: &str) -> Option<&'static str> {
+    let platform = key.parse::<Platform>().ok()?;
+    let libc = libc_feature(&platform);
+    let segments = platform.segments();
+    let (os, arch) = (segments.first()?.as_str(), segments.get(1)?.as_str());
+    match (os, arch, libc) {
+        ("linux", "amd64", None | Some("libc.glibc")) => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "amd64", Some("libc.musl")) => Some("x86_64-unknown-linux-musl"),
+        ("linux", "arm64", None | Some("libc.glibc")) => Some("aarch64-unknown-linux-gnu"),
+        ("linux", "arm64", Some("libc.musl")) => Some("aarch64-unknown-linux-musl"),
+        ("darwin", "amd64", None) => Some("x86_64-apple-darwin"),
+        ("darwin", "arm64", None) => Some("aarch64-apple-darwin"),
+        ("windows", "amd64", None) => Some("x86_64-pc-windows-msvc"),
+        ("windows", "arm64", None) => Some("aarch64-pc-windows-msvc"),
+        _ => None,
+    }
+}
+
 /// A spec platform key stripped of its `os.features` suffix.
 ///
 /// `docker run --platform` speaks OCI `os/arch[/variant]` and rejects the
@@ -144,4 +169,31 @@ pub fn platform_without_features(key: &str) -> String {
 /// result reads as missing and nothing is ever published — so both call this.
 pub fn image_to_container_id(image: &str) -> String {
     image.replace([':', '/', '.'], "_").replace("__", "_")
+}
+
+#[cfg(test)]
+mod rust_target_triple_tests {
+    use super::rust_target_triple;
+
+    #[test]
+    fn maps_the_six_keys_and_libc_variants() {
+        let cases = [
+            ("linux/amd64", Some("x86_64-unknown-linux-gnu")),
+            ("linux/amd64+libc.glibc", Some("x86_64-unknown-linux-gnu")),
+            ("linux/amd64+libc.musl", Some("x86_64-unknown-linux-musl")),
+            ("linux/arm64", Some("aarch64-unknown-linux-gnu")),
+            ("linux/arm64+libc.musl", Some("aarch64-unknown-linux-musl")),
+            ("darwin/amd64", Some("x86_64-apple-darwin")),
+            ("darwin/arm64", Some("aarch64-apple-darwin")),
+            ("windows/amd64", Some("x86_64-pc-windows-msvc")),
+            ("windows/arm64", Some("aarch64-pc-windows-msvc")),
+            ("darwin/arm64+libc.musl", None),
+            ("windows/amd64+libc.glibc", None),
+            ("freebsd/amd64", None),
+            ("nonsense", None),
+        ];
+        for (key, expected) in cases {
+            assert_eq!(rust_target_triple(key), expected, "{key}");
+        }
+    }
 }

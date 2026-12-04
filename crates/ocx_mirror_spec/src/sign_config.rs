@@ -12,6 +12,7 @@
 //! mirroring where `policy_check_notify` sits relative to
 //! [`NotifyConfig`](super::NotifyConfig).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -228,6 +229,52 @@ pub struct SignConfig {
     /// Key-mode signing, string or map form. See [`KeyConfig`].
     #[serde(default)]
     pub key: Option<KeyConfig>,
+}
+
+/// What kind of value an `env://NAME` reference carries, which decides how a
+/// pipeline should supply it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvClass {
+    /// A non-secret value, such as the Fulcio or Rekor endpoint URL.
+    Plain,
+    /// Key material: the key, its passphrase, an explicit identity token.
+    Secret,
+}
+
+impl SignConfig {
+    /// Every `env://NAME` this block names, keyed by variable name.
+    ///
+    /// Two fields may name one variable; the name is listed once, and a name
+    /// claimed by both classes is [`EnvClass::Secret`], the conservative one.
+    /// `file://` refs and literals name no variable and contribute nothing.
+    #[must_use]
+    pub fn env_names(&self) -> BTreeMap<&str, EnvClass> {
+        let mut plain: Vec<&Ref> = Vec::new();
+        let mut secret: Vec<&Ref> = Vec::new();
+        if let Some(keyless) = &self.keyless {
+            plain.extend(keyless.fulcio.iter().chain(keyless.rekor.iter()));
+            secret.extend(keyless.identity_token.iter());
+        }
+        match &self.key {
+            Some(KeyConfig::Reference(reference)) => secret.push(reference),
+            Some(KeyConfig::Full(key)) => {
+                secret.push(&key.reference);
+                secret.extend(key.passphrase.iter());
+                plain.extend(key.rekor.iter());
+            }
+            None => {}
+        }
+
+        let mut names = BTreeMap::new();
+        for (references, class) in [(plain, EnvClass::Plain), (secret, EnvClass::Secret)] {
+            for reference in references {
+                if let Ref::Env(name) = reference {
+                    names.insert(name.as_str(), class);
+                }
+            }
+        }
+        names
+    }
 }
 
 #[cfg(test)]

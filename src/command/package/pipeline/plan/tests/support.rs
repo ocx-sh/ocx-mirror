@@ -21,6 +21,7 @@ pub fn entry(version: &str, platforms: &[&str], kind: PlanVersionKind) -> PlanVe
         variant: None,
         assets: vec![],
         pylock: None,
+        ..Default::default()
     }
 }
 

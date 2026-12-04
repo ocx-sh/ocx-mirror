@@ -63,6 +63,37 @@ pub async fn fetch_published_platforms(
     Ok(platform_info)
 }
 
+/// Reads the annotations of the image index at `identifier` (tag included).
+///
+/// A tag with no manifest, or one that is not an image index, yields an empty
+/// map: nothing is retained, so no claim is. Any other failure aborts with
+/// [`MirrorError::TargetError`], the issue #157 fail-safe: a provenance claim
+/// computed without the retained platforms would overwrite theirs.
+pub async fn fetch_index_annotations(
+    publisher: &Publisher,
+    identifier: &OciIdentifier,
+) -> Result<BTreeMap<String, String>, MirrorError> {
+    index_annotations_from_result(
+        identifier.tag().unwrap_or_default(),
+        publisher.client().fetch_manifest(identifier).await,
+    )
+}
+
+fn index_annotations_from_result(
+    tag: &str,
+    result: std::result::Result<(Digest, ocx_oci::Manifest), ClientError>,
+) -> Result<BTreeMap<String, String>, MirrorError> {
+    match result {
+        Ok((_, ocx_oci::Manifest::ImageIndex(index))) => {
+            Ok(index.annotations.unwrap_or_default().into_iter().collect())
+        }
+        Ok(_) | Err(ClientError::ManifestNotFound(_)) => Ok(BTreeMap::new()),
+        Err(error) => Err(MirrorError::TargetError(format!(
+            "failed to read the index annotations of tag '{tag}': {error}"
+        ))),
+    }
+}
+
 /// One published `(version, platform)` image, as the registry holds it.
 ///
 /// Carries everything a metadata-only re-push must reuse verbatim: the child
@@ -452,6 +483,20 @@ mod tests {
 
     fn transient_error() -> ClientError {
         ClientError::Registry("registry returned 503".into())
+    }
+
+    // ── index annotation read (annotation overlay) ────────────────────────────────
+
+    #[test]
+    fn a_failed_index_annotation_read_aborts() {
+        let result = index_annotations_from_result("1.0.0", Err(transient_error()));
+        assert!(matches!(result, Err(MirrorError::TargetError(_))), "got {result:?}");
+    }
+
+    #[test]
+    fn an_absent_index_has_no_annotations() {
+        let absent = ClientError::ManifestNotFound("1.0.0".into());
+        assert!(index_annotations_from_result("1.0.0", Err(absent)).unwrap().is_empty());
     }
 
     // ── list_tags classification ──────────────────────────────────────────

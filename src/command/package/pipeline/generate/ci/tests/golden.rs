@@ -158,6 +158,16 @@ const SBOM_FIXTURES: &[(&str, &str)] = &[
     ("mirror-sbom-command-keyless-ghcr.yml", "sbom-command-keyless-ghcr"),
 ];
 
+/// `(fixture, golden)` for the build specs: cargo, cargo with
+/// `sbom.command`, cargo with a build host apart from the test host, and a
+/// command build.
+const BUILD_FIXTURES: &[(&str, &str)] = &[
+    ("mirror-cargo.yml", "mirror-cargo"),
+    ("mirror-cargo-sbom-command.yml", "mirror-cargo-sbom-command"),
+    ("mirror-cargo-build-runner.yml", "mirror-cargo-build-runner"),
+    ("mirror-build-command.yml", "mirror-build-command"),
+];
+
 /// Compare `fixture`'s rendering with `tests/golden/<golden>.txt`, or rewrite
 /// the golden under `UPDATE_GOLDEN`.
 fn assert_matches_golden(fixture: &str, golden: &str) {
@@ -200,4 +210,73 @@ fn sbom_specs_render_byte_identically_to_their_goldens() {
     for (fixture, golden) in SBOM_FIXTURES {
         assert_matches_golden(fixture, golden);
     }
+}
+
+#[test]
+fn build_specs_render_byte_identically_to_their_goldens() {
+    for (fixture, golden) in BUILD_FIXTURES {
+        assert_matches_golden(fixture, golden);
+    }
+}
+
+/// The lines of the `mirror.yml` section from the `  <from>:` job key up to
+/// the `  <to>:` job key.
+fn jobs_between<'a>(blob: &'a str, from: &str, to: &str) -> &'a str {
+    let workflow = blob
+        .split("===== mirror.yml =====\n")
+        .nth(1)
+        .expect("mirror.yml section");
+    let end = workflow
+        .find(&format!("\n  {to}:\n"))
+        .unwrap_or_else(|| panic!("no job {to}"));
+    // Last match before `to`: `on.push` shares the job key's spelling.
+    let start = workflow[..end]
+        .rfind(&format!("\n  {from}:\n"))
+        .unwrap_or_else(|| panic!("no job {from}"));
+    &workflow[start..end]
+}
+
+#[test]
+fn build_goldens_hold_the_prepare_and_test_invariants() {
+    // The build job holds no secret, installs no toolchain
+    // itself, flattens nothing, and runs on the unit's build host; the test
+    // job survives a failed unit.
+    for (fixture, _) in BUILD_FIXTURES {
+        let blob = render_all_masked(fixture);
+        let prepare = jobs_between(&blob, "prepare", "test");
+        assert!(!prepare.contains("secrets."), "{fixture}: prepare must hold no secret");
+        assert!(!prepare.contains("flatten"), "{fixture}: prepare must not flatten");
+        assert!(
+            !prepare.contains("rustup"),
+            "{fixture}: prepare must not install a toolchain"
+        );
+        assert!(
+            prepare.contains("runs-on: ${{ matrix.runner }}"),
+            "{fixture}: prepare must run on the unit's build host"
+        );
+        // Push downloads each unit by exact name, never by pattern.
+        let push = jobs_between(&blob, "push", "notify");
+        assert!(
+            !push.contains("pattern: bundle-"),
+            "{fixture}: push must not download by pattern"
+        );
+        assert!(
+            push.contains(r#"--name "${NAME}""#),
+            "{fixture}: push must download by exact name"
+        );
+        let workflow = blob.split("===== mirror.yml =====\n").nth(1).unwrap();
+        let test = &workflow[workflow.find("\n  test:\n").unwrap()..];
+        assert!(
+            test.contains("!cancelled()"),
+            "{fixture}: test must survive a failed unit"
+        );
+    }
+}
+
+#[test]
+fn unit_artifact_names_keep_the_jq_interpolation() {
+    // The exact-name download builds `bundle-<version>-<slug>` with
+    // jq string interpolation; losing the backslashes names a literal artifact.
+    let blob = render_all_masked("mirror-cargo-sbom-command.yml");
+    assert!(blob.contains(r#""bundle-\(.version)-\(.platform_slug)""#));
 }

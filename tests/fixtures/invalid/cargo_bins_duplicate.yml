@@ -1,0 +1,16 @@
+# expect: cargo.bins
+# expect: duplicate
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  bins: [tool, tool]
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

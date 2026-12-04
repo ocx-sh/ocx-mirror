@@ -280,5 +280,6 @@ pub fn drift_entry(tag: &str, variant: Option<&str>, platforms: Vec<String>) -> 
         variant: variant.map(str::to_string),
         assets: Vec::new(),
         pylock: None,
+        ..Default::default()
     }
 }

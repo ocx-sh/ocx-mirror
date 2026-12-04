@@ -24,6 +24,17 @@ never the only path. Corporate users run GitLab, Jenkins, or a cron box, and
 their runners, proxies, and auth are not ours to model — ship the command,
 document the four-line job, let them own the pipeline.
 
+Principle (hard rule, owner ruling 2026-12-03): **`plan.json` is declarative.** It states
+*what* a run must do: versions, platforms, resolved sources, build and SBOM facts, the
+runner and tool group a leg needs. It never states *how* a CI system does it: no jobs, no
+job dependencies, no step lists, no CI-vendor vocabulary. Turning the plan into a pipeline
+is a renderer's concern, and a renderer is replaceable, by an operator's own script too.
+The built-in GitHub renderer is one renderer among others. A design that needs a job graph
+in the plan, or a fact only the built-in renderer can see, is wrong: add a declarative
+fact to the published contract (`docs/reference/plan-json.md`) instead. Known gap: the
+built-in renderer still reads the spec directly, tracked in
+[#129](https://github.com/ocx-sh/ocx-mirror/issues/129); new work must not widen it.
+
 ## Layout
 
 | Path | Purpose |

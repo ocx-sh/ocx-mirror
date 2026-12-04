@@ -1,0 +1,14 @@
+# expect: wheel_scope: not supported for source.type 'cargo'
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+wheel_scope: other
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

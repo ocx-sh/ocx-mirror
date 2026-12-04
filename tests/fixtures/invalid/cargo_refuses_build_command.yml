@@ -1,0 +1,15 @@
+# expect: build.command: not supported for source.type 'cargo'
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+build:
+  command: ["make"]
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

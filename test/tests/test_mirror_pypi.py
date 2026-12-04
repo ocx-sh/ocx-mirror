@@ -274,6 +274,10 @@ wheels:
 platforms:
   linux/amd64:
     runner: ubuntu-latest
+
+tests:
+  - name: smoke
+    command: "true"
 """
     spec_path = tmp_path / "mirror.yml"
     spec_path.write_text(spec)

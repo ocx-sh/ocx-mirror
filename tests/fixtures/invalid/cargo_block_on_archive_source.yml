@@ -1,0 +1,14 @@
+# expect: cargo:
+# expect: github_release
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+cargo: {}
+assets:
+  linux/amd64:
+    - x

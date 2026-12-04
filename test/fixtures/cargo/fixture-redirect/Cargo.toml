@@ -1,0 +1,13 @@
+[package]
+name = "fixture-redirect"
+version = "0.1.0"
+edition = "2021"
+description = "Bin fixture crate shipping a .cargo/config.toml that redirects crates-io"
+license = "Apache-2.0"
+
+[[bin]]
+name = "fixture-redirect"
+path = "src/main.rs"
+
+[dependencies]
+fixture-dep = "0.1.0"

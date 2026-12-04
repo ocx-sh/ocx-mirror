@@ -17,6 +17,8 @@ mod announce_config;
 mod asset_type;
 mod assets;
 mod bin_scan;
+mod build_config;
+mod cargo_config;
 mod cascade_config;
 mod catalog_config;
 mod concurrency_config;
@@ -81,8 +83,11 @@ pub use ocx_mirror_config::OcxMirrorConfig;
 pub(crate) use platform_keys::*;
 pub use platform_keys::{
     image_to_container_id, infer_libc_from_image, platform_key_slug, platform_slug, platform_without_features,
+    rust_target_triple,
 };
-pub use platforms_config::{ContainerConfig, ExcludeEntry, PlatformConfig, Severity, ToolchainConfig};
+pub use platforms_config::{
+    BuildConfig, ContainerConfig, ExcludeEntry, PlatformBuildOverride, PlatformConfig, Severity, ToolchainConfig,
+};
 #[allow(unused_imports)]
 pub(crate) use prescan::*;
 pub use python_config::{LockOptions, PythonConfig};
@@ -95,7 +100,7 @@ pub use registry::{
 // `sign:` — the mirror's own signing identity (D1). `validate_sign_config`
 // rides along through the existing `pub(crate) use validate::*;` glob below.
 pub use sbom_config::{SbomAssets, SbomConfig};
-pub use sign_config::{KeyConfig, KeyFullConfig, KeylessConfig, Ref, SignConfig};
+pub use sign_config::{EnvClass, KeyConfig, KeyFullConfig, KeylessConfig, Ref, SignConfig};
 pub use source::{GeneratorConfig, Source, URL_REWRITE_ENV, UrlIndexMode, UrlIndexSource, UrlIndexVersion, UrlRewrite};
 pub use strip_components_config::StripComponentsConfig;
 pub use target::Target;
@@ -118,7 +123,7 @@ pub use wheels::{WheelPatterns, base_platform_key, libc_feature};
 use crate as spec;
 
 use ocx_package::version::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -299,6 +304,82 @@ pub struct MirrorSpec {
     /// go unchecked.
     #[serde(default)]
     pub allow_manual_edits: bool,
+
+    /// The `build:` block shared by every build kind (`adr_build_legs.md` BC1).
+    #[serde(default)]
+    pub build: Option<BuildConfig>,
+
+    /// Cargo parameters for `source.type: cargo`.
+    #[serde(default)]
+    pub cargo: Option<CargoConfig>,
+}
+
+/// Which build a spec describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildKind {
+    Cargo,
+    Command,
+}
+
+/// `cargo:` — the cargo-only build parameters (`adr_cargo_source_kind.md` C1).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CargoConfig {
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub toolchain_file: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub no_default_features: bool,
+    #[serde(default)]
+    pub bins: Option<Vec<String>>,
+}
+
+impl MirrorSpec {
+    /// The build kind the keys imply; `None` means no build.
+    pub fn build_kind(&self) -> Option<BuildKind> {
+        if matches!(self.source, Source::Cargo { .. }) {
+            return Some(BuildKind::Cargo);
+        }
+        if !matches!(self.source, Source::GithubRelease { .. } | Source::UrlIndex(_)) {
+            return None;
+        }
+        let top = self.build.as_ref().is_some_and(|b| b.command.is_some());
+        let any_platform = self
+            .platforms
+            .iter()
+            .flat_map(|m| m.values())
+            .any(|p| p.build.as_ref().is_some_and(|b| b.command.is_some()));
+        (top || any_platform).then_some(BuildKind::Command)
+    }
+
+    fn platform_build(&self, platform: &str) -> Option<&PlatformBuildOverride> {
+        self.platforms.as_ref()?.get(platform)?.build.as_ref()
+    }
+
+    /// Effective build argv: the platform override, else the top-level one.
+    pub fn effective_build_command(&self, platform: &str) -> Option<&[String]> {
+        let over = self.platform_build(platform).and_then(|b| b.command.as_deref());
+        over.or_else(|| self.build.as_ref()?.command.as_deref())
+    }
+
+    /// Effective build toolchain: the platform override, else the top-level one.
+    pub fn effective_build_toolchain(&self, platform: &str) -> Option<&ToolchainConfig> {
+        let over = self.platform_build(platform).and_then(|b| b.toolchain.as_ref());
+        over.or_else(|| self.build.as_ref()?.toolchain.as_ref())
+    }
+
+    /// Build host labels, first rung wins: `platforms.<p>.build.runner`,
+    /// `build.runner`, `platforms.<p>.runner`. Label sets are never combined.
+    pub fn effective_build_runner(&self, platform: &str) -> Option<&[String]> {
+        let rung1 = self.platform_build(platform).and_then(|b| b.runner.as_deref());
+        let rung2 = || self.build.as_ref()?.runner.as_deref();
+        let rung3 = || Some(self.platforms.as_ref()?.get(platform)?.runner.as_slice());
+        rung1.or_else(rung2).or_else(rung3)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -362,6 +443,11 @@ impl MirrorSpec {
         let spec_dir = spec_path.parent().unwrap_or(Path::new("."));
 
         self.source.validate(&mut errors);
+        if let Source::Cargo { crate_name, index, .. } = &self.source {
+            cargo_config::validate_source(crate_name.as_deref(), index.as_deref(), &self.name, &mut errors);
+        } else if self.cargo.is_some() {
+            cargo_config::refuse_cargo_block(&self.source, &mut errors);
+        }
 
         // Env-package sources (`pylock`/`pypi`) and archive sources
         // (`github_release`/`url_index`) have disjoint content surfaces:
@@ -369,7 +455,11 @@ impl MirrorSpec {
         // `bin_scan:` on the other. `env_type` is `Some(<source.type>)` on the
         // env side and names the concrete type in every rejection message.
         let env_type = self.source.env_type_name();
-        self.validate_assets_or_variants(env_type, spec_dir, &mut errors);
+        if matches!(self.source, Source::Cargo { .. }) {
+            cargo_config::validate_cargo_spec(self, spec_dir, &mut errors);
+        } else {
+            self.validate_assets_or_variants(env_type, spec_dir, &mut errors);
+        }
 
         if let Some(python) = &self.python {
             python.validate(&mut errors);
@@ -430,6 +520,8 @@ impl MirrorSpec {
         if let Some(catalog) = &self.catalog {
             catalog.validate(spec_dir, &mut errors);
         }
+
+        build_config::validate_build(self, &mut errors);
 
         self.cascade.validate(&mut errors);
 
@@ -557,6 +649,8 @@ impl MirrorSpec {
             Source::GithubRelease { .. } => verify.map(|v| v.github_asset_digest),
             Source::UrlIndex(_) => verify.map(|v| v.url_index_digest),
             Source::Pylock { .. } | Source::Pypi { .. } => Some(DigestPolicy::Off),
+            // The sparse index's `cksum` is always required.
+            Source::Cargo { .. } => Some(DigestPolicy::Require),
         }
         .unwrap_or_default()
     }
@@ -737,10 +831,15 @@ impl MirrorSpec {
             None => vec![EffectiveVariant {
                 name: None,
                 is_default: true,
-                assets: self
-                    .assets
-                    .clone()
-                    .expect("validated: assets or variants must be present"),
+                assets: match (&self.assets, &self.source) {
+                    (Some(assets), _) => assets.clone(),
+                    // A cargo spec declares neither `assets:` nor `variants:`
+                    // (the validator refuses both): no patterns to match.
+                    (None, Source::Cargo { .. }) => AssetPatterns {
+                        patterns: Default::default(),
+                    },
+                    (None, _) => unreachable!("validated: assets or variants must be present"),
+                },
                 metadata: self.metadata.clone(),
                 asset_type: self.asset_type.clone(),
                 bin_scan: self.bin_scan,

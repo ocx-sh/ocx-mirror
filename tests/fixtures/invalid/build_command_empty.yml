@@ -1,0 +1,21 @@
+# expect: build.command: must be a non-empty list
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+assets:
+  linux/amd64:
+    - "^tool-.*\\.tar\\.gz$"
+build:
+  command: []
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

@@ -1,0 +1,17 @@
+# expect: cargo.toolchain_file
+# expect: mutually exclusive
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  channel: "1.89.0"
+  toolchain_file: rust-toolchain.toml
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

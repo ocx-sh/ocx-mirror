@@ -1,0 +1,10 @@
+[package]
+name = "fixture-broken"
+version = "0.1.0"
+edition = "2021"
+description = "Bin fixture crate that does not compile: the C5 build-failure case"
+license = "Apache-2.0"
+
+[[bin]]
+name = "fixture-broken"
+path = "src/main.rs"

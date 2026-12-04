@@ -1,0 +1,21 @@
+# expect: build.command: required for a build on an archive source
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+assets:
+  linux/amd64:
+    - "^tool-.*\\.tar\\.gz$"
+build:
+  runner: ubuntu-24.04
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

@@ -35,3 +35,44 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_version.test_json_carries_the_placeholder_provenance[format-json]: release bytes: the release binary lacks the `__testing` seams this test drives
 - tests.test_version.test_json_carries_the_placeholder_provenance[json]: release bytes: the release binary lacks the `__testing` seams this test drives
 - tests.test_version.test_verbose_plain_names_the_placeholder_commit_and_channel: release bytes: the release binary lacks the `__testing` seams this test drives
+- tests.test_harness_cargo_index.test_cargo_fetch_locked_resolves_the_dependency_from_the_local_index: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_validate_check_plan_prepare_push_exit_zero_and_the_version_is_cascaded: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_plan_of_a_lib_only_crate_exits_65: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_without_platform_exits_64_and_names_the_build: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_an_unknown_platform_exits_64: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_of_a_build_spec_without_a_plan_and_without_platform_exits_64: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_of_an_archive_spec_with_platform_builds_only_that_bundle: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_bundles_dir_holds_the_bundle_its_metadata_and_the_build_record: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_bundle_content_has_exactly_the_planned_bins_and_no_install_receipts: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_second_prepare_rebuilds_and_removes_the_previous_outputs: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_a_work_dir_below_a_cargo_project_exits_78[Cargo.toml]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_a_work_dir_below_a_cargo_project_exits_78[.cargo/config.toml]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_without_rustup_on_path_exits_78: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_compile_failure_exits_1_with_the_prefixed_cargo_tail: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_build_past_the_timeout_exits_1_and_names_the_timeout: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_without_a_plan_exits_64: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_the_sha256_of_another_file_exits_65_before_any_registry_call: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_every_build_leg_red_marks_every_planned_pair_missing_bundle: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_one_leg_missing_is_partial_withholds_the_cascade_and_ignores_an_unplanned_bundle: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[bundle-byte-flipped]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-deleted]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-of-another-platform]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-with-an-extra-field]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[rustc-with-a-control-byte]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[kind-of-another-build]: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_pushed_index_carries_the_build_kind_and_the_cargo_keys: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_annotations_follow_the_spec_build_options: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_operators_source_replacement_survives_a_crate_shipped_cargo_config: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_sbom_and_no_cargo_cyclonedx_on_path_exits_78_before_any_child: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_cargo_sbom_is_attested_and_lists_the_one_dependency: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_cargo_sbom_changed_after_prepare_reads_build_record_mismatch_and_does_not_cascade: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_command_sbom_with_one_leg_red_attests_the_green_platform_and_marks_the_red_missing_bundle: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_of_an_sbom_command_plan_whose_sbom_job_never_ran_fails_each_package_and_publishes_nothing: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_leg_whose_cargo_cyclonedx_comes_only_from_the_build_toolchain_exits_78_unactivated: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_v4_plan_of_an_archive_spec_still_prepares: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_v5_cargo_plan_prepared_without_platform_exits_64: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_an_unknown_requires_value_exits_65_in_prepare_and_push_before_any_fetch_or_registry_call: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_requires_toolchain_is_accepted_by_prepare_and_push: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_two_legs_reporting_different_rustc_lines_publish_cargo_rustc_mixed: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_backfilled_platform_built_with_other_options_turns_the_disagreeing_annotation_mixed: darwin: the cargo module runs on linux only
+- tests.test_harness_cargo_index.test_config_index_line_and_crate_are_served_over_https_with_the_ca: openssl -addext is not verified on this lane (the cargo index fixture skips without a usable `openssl`)

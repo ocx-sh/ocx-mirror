@@ -46,6 +46,7 @@ async fn tasks_disagreeing_on_the_normalized_version_are_refused() {
         work_dir.path(),
         &reqwest::Client::new(),
         &concurrency(),
+        std::sync::Arc::new(HostBuilds::default()),
     )
     .await
     .expect_err("two tags in one run must be refused");
@@ -84,6 +85,7 @@ async fn tasks_agreeing_on_the_normalized_version_pass_the_guard() {
         work_dir.path(),
         &reqwest::Client::new(),
         &concurrency(),
+        std::sync::Arc::new(HostBuilds::default()),
     )
     .await
     .expect_err("example.invalid does not resolve");

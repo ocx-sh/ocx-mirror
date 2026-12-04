@@ -268,9 +268,10 @@ def test_pipeline_plan_reports_the_unmirrored_version(
     assert plan["versions"][0]["platforms"] == ["linux/amd64"]
     assert plan["versions"][0]["assets"][0]["asset_name"] == "shfmt_v3.7.0_linux_amd64"
 
-    # v4: the legs carry the spec's resolved test matrix, so a renderer for a
-    # forge the GitHub templates do not cover needs no mirror.yml at all.
-    assert plan["schema_version"] == 4
+    # Schema 5 (adr_cargo_source_kind.md, PLAN_SCHEMA_VERSION = 5). Since v4 the legs carry the
+    # spec's resolved test matrix, so a renderer for a forge the GitHub templates do not cover
+    # needs no mirror.yml at all.
+    assert plan["schema_version"] == 5
     leg = plan["legs"]["linux/amd64"]
     assert leg["runner"] == ["ubuntu-22.04"], leg
     assert leg["platform_slug"] == "linux_amd64"
@@ -317,7 +318,7 @@ def test_pipeline_plan_reports_the_resolved_bounds(
     )
 
     plan = json.loads(result.stdout)
-    assert plan["schema_version"] == 4, plan
+    assert plan["schema_version"] == 5, plan
     assert plan["versions_resolved"] == {
         "min_inclusive": True,
         "max": "3.7.0",

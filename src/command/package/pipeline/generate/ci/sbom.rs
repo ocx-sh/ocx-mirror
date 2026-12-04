@@ -14,6 +14,7 @@
 use crate::spec::MirrorSpec;
 
 use super::backfill::{mode_guard_close, mode_guard_open};
+use super::build::{self, has_build};
 use super::matrix::{ocx_cli_version, upload_artifact_uses};
 use super::permissions::{
     GHCR_REGISTRY, SIGNING_PUSH_PERMISSIONS, render_discover_permissions, render_push_permissions,
@@ -52,7 +53,7 @@ impl<'a> SbomHardening<'a> {
     pub fn new(spec: &'a MirrorSpec) -> Self {
         Self {
             spec,
-            on: spec.sbom.is_some(),
+            on: spec.sbom.is_some() || has_build(spec),
         }
     }
 
@@ -107,6 +108,9 @@ impl<'a> SbomHardening<'a> {
     /// A version whose `prepare` leg failed has none and is skipped, as the
     /// pattern download skipped it.
     fn push_bundles(&self) -> String {
+        if has_build(self.spec) {
+            return build::push_bundles();
+        }
         if !has_sbom_command(self.spec) {
             return r#"      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
@@ -165,17 +169,44 @@ pub fn render_sbom_job(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         return String::new();
     }
     let upload = upload_artifact_uses();
+    let built = has_build(spec);
+    let (condition, permissions, bundles) = if built {
+        (
+            format!(
+                "${{{{ !cancelled() && {}needs.discover.outputs.has_new == 'true'{} }}}}",
+                mode_guard_open(spec),
+                mode_guard_close(spec)
+            ),
+            "contents: read\n      actions: read",
+            build::sbom_bundles(),
+        )
+    } else {
+        (
+            format!(
+                "{}needs.discover.outputs.has_new == 'true'{}",
+                mode_guard_open(spec),
+                mode_guard_close(spec)
+            ),
+            "contents: read",
+            r#"      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: bundle-${{ matrix.version.version }}
+          path: bundles/
+"#
+            .to_string(),
+        )
+    };
     format!(
         r#"  # Runs the spec's `sbom.command` over each prepared bundle. The command is
   # fetched code, so this job has no secret, no token beyond `contents: read`,
   # no registry login, no persisted checkout credential and no cache.
   sbom:
     needs: [discover, prepare]
-    if: {guard_open}needs.discover.outputs.has_new == 'true'{guard_close}
+    if: {condition}
     runs-on: ubuntu-latest
     timeout-minutes: {timeout}
     permissions:
-      contents: read
+      {permissions}
     strategy:
       fail-fast: false
       matrix:
@@ -189,11 +220,7 @@ pub fn render_sbom_job(spec: &MirrorSpec, slot: &SpecSlot) -> String {
           version: "{cli_version}"
           groups: default
           cache: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
-        with:
-          name: bundle-${{{{ matrix.version.version }}}}
-          path: bundles/
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+{bundles}      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: plan
       - id: generate
@@ -224,8 +251,6 @@ pub fn render_sbom_job(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         timeout = sbom_job_timeout_minutes(spec),
         safe_dir = SAFE_DIR_CHECK,
         spec_arg = slot.spec_arg(),
-        guard_open = mode_guard_open(spec),
-        guard_close = mode_guard_close(spec),
     )
 }
 
@@ -246,7 +271,7 @@ pub fn sbom_push_needs(spec: &MirrorSpec) -> &'static str {
 /// `sbom` leg failed has no artifact; it is skipped and the push refuses that
 /// version when its file is missing.
 pub fn render_push_sbom_steps(spec: &MirrorSpec) -> String {
-    if spec.sbom.is_none() {
+    if spec.sbom.is_none() && !has_build(spec) {
         return String::new();
     }
     let mut steps = String::from(
@@ -290,6 +315,13 @@ pub fn render_push_sbom_steps(spec: &MirrorSpec) -> String {
 /// The push command line's SBOM flags, or nothing. `--plan` is required
 /// whenever the spec has `sbom:`; `--sbom-dir` only when a command wrote files.
 pub fn sbom_push_flags(spec: &MirrorSpec) -> &'static str {
+    if has_build(spec) {
+        return if has_sbom_command(spec) {
+            " \\\n            --plan plan.json \\\n            --plan-sha256 \"${PLAN_SHA256}\" \\\n            --sbom-dir .artifacts/sbom"
+        } else {
+            " \\\n            --plan plan.json \\\n            --plan-sha256 \"${PLAN_SHA256}\""
+        };
+    }
     match (spec.sbom.is_some(), has_sbom_command(spec)) {
         (false, _) => "",
         (true, false) => " \\\n            --plan plan.json",

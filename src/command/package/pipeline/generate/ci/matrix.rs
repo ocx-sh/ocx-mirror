@@ -86,6 +86,26 @@ pub fn any_container_setup(legs: &[MatrixLeg]) -> bool {
     legs.iter().any(|leg| !leg.container_dockerfile.is_empty())
 }
 
+/// Does any leg load an ocx project?
+pub fn any_toolchain(legs: &[MatrixLeg]) -> bool {
+    legs.iter().any(|leg| leg.toolchain.is_some())
+}
+
+/// The step after `setup-ocx` that puts a leg's toolchain groups on `PATH`.
+///
+/// `setup-ocx` pulls every group named in `groups:` but activates only
+/// `default` (`ocx env --ci=github` without `-g`), so without this step a
+/// build or test runs with the runner image's tools instead of the pinned ones.
+/// Skipped on a leg whose matrix entry carries no `ocx_groups`.
+pub const TOOLCHAIN_ACTIVATE_STEP: &str = r#"
+      - name: Activate the toolchain groups
+        if: matrix.ocx_groups
+        shell: bash
+        env:
+          TOOLCHAIN_PROJECT: ${{ matrix.ocx_project }}
+          TOOLCHAIN_GROUPS: ${{ matrix.ocx_groups }}
+        run: ocx --project "$TOOLCHAIN_PROJECT" env -g "$TOOLCHAIN_GROUPS" --ci=github"#;
+
 /// Convert a slice of [`TestEntry`] into [`RenderedTest`] list.
 ///
 /// Entries that fail `kind()` (i.e. validated-invalid specs that slip through)
@@ -528,7 +548,7 @@ pub fn render_test_run_steps(legs: &[MatrixLeg], is_env: bool) -> String {
             } > "${JUNIT_FILE}"
             echo "wrote ${JUNIT_FILE} (tests=${TEST_COUNT}, failures=${FAILURES})"
             if [ "${FAILURES}" -gt 0 ]; then
-              exit 1
+              ANY_FAILED=1
             fi
 "#;
     body.replace("{CONTAINER_PRELUDE}", container_prelude)

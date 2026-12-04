@@ -315,6 +315,9 @@ exports_files([
     "renovate.json",
     "src/command/package/pipeline/generate/ci/matrix.rs",
     "tests/fixtures/wheels/console_pkg-1.0.0-py3-none-any.whl",
+    # Embedded by docs/build-from-source.md (`//docs:site`).
+    "tests/fixtures/docs-build-from-source-cargo.yml",
+    "tests/fixtures/docs-build-from-source-zstd.yml",
 ])
 
 # The workflow templates test_renovate_managers.py matches by PATH. The binary

@@ -1,0 +1,13 @@
+# expect: no Rust target triple
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+platforms:
+  darwin/arm64+libc.musl:
+    runner: macos-15
+tests:
+  - name: version
+    command: tool --version

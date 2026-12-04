@@ -14,6 +14,7 @@
 // `dist_sync` mirrors the *bootstrap* layer — ocx's own release archives and
 // `dist.json` — rather than OCX packages, so it shares nothing with
 // `registry_sync` beyond the download and verify helpers below.
+pub mod build;
 pub mod dist_sync;
 pub mod download;
 pub mod lock_derive;

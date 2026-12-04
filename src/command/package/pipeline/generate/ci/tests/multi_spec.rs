@@ -315,3 +315,20 @@ fn a_spec_path_with_a_character_the_generated_shell_cannot_carry_is_refused_befo
         );
     }
 }
+
+#[test]
+fn build_prepare_names_the_spec_in_a_multi_spec_repo() {
+    // The prepare line carries the same `--spec` as the plan and push lines.
+    let dir = tempdir().unwrap();
+    let root = install_spec("mirror-cargo.yml", dir.path());
+    let nested = install_spec_at("mirror-cargo.yml", dir.path(), "py3.13/mirror.yml");
+    generate(dir.path(), &[root, nested], false).expect("two build specs must render");
+
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(".github/workflows").join(name)).unwrap();
+    let nested_wf = read("mirror-py3.13.yml");
+    assert!(
+        nested_wf.contains("package pipeline prepare --spec py3.13/mirror.yml --plan plan.json"),
+        "nested prepare must name its spec"
+    );
+    assert!(read("mirror.yml").contains("package pipeline prepare --plan plan.json"));
+}

@@ -40,6 +40,7 @@ impl Sync {
         let spec_path = &self.spec;
         let spec = spec::load_spec(spec_path).await?;
         let spec_dir = spec_path.parent().unwrap_or(std::path::Path::new("."));
+        refuse_build_spec(&spec, "package sync")?;
 
         // Authenticate with target registry before starting progress bars.
         // This ensures any credential prompt (e.g., GPG for Docker credential helpers)
@@ -253,6 +254,7 @@ impl Sync {
                         name: name.clone(),
                         is_default: eff_variant.is_default,
                     }),
+                    build: None,
                     sbom: spec.sbom.as_ref().map(|config| SbomTask {
                         config: config.clone(),
                         upstream: platform_asset.sbom.clone(),
@@ -355,6 +357,24 @@ impl Sync {
     }
 }
 
+fn cargo_refusal(command: &str) -> MirrorError {
+    MirrorError::SpecUsageError(format!(
+        "{command} does not support source.type 'cargo': a cargo mirror builds on CI legs; use `pipeline plan`, `pipeline prepare` and `pipeline push` (`package check` plans it)"
+    ))
+}
+
+/// `package sync` and `pipeline patch` have no build leg and cannot re-derive a
+/// built tree: a spec with any build kind is refused up front (64) rather than half-run.
+pub(crate) fn refuse_build_spec(spec: &MirrorSpec, command: &str) -> Result<(), MirrorError> {
+    match spec.build_kind() {
+        None => Ok(()),
+        Some(spec::BuildKind::Cargo) => Err(cargo_refusal(command)),
+        Some(spec::BuildKind::Command) => Err(MirrorError::SpecUsageError(format!(
+            "{command} does not support a command build (build.command): a built package is produced on CI legs; use `pipeline plan`, `pipeline prepare` and `pipeline push` (`package check` plans it)"
+        ))),
+    }
+}
+
 /// List upstream versions from the configured source.
 pub(crate) async fn list_upstream_versions(
     spec: &MirrorSpec,
@@ -451,6 +471,7 @@ async fn crawl_source(
                 .await
                 .map_err(|e| crate::error::pylock::classify_error("failed to read pylock source", e))
         }
+        spec::Source::Cargo { .. } => Err(cargo_refusal("the upstream crawl")),
         spec::Source::Pypi { .. } => {
             let package_name = spec.source.pylock_app_name(&spec.name);
             let indexes = spec.source.pypi_indexes();

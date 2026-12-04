@@ -1,0 +1,32 @@
+# Mirror spec: a cargo source with `sbom.command`, so the sbom job downloads each unit artifact by name.
+name: ripgrep
+target:
+  registry: ocx.sh
+  repository: ripgrep
+
+source:
+  type: cargo
+  crate: ripgrep
+
+cargo:
+  bins: [rg]
+
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: rg --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+  darwin/arm64:
+    runner: macos-latest
+
+sign:
+  key: env://MIRROR_SIGNING_KEY
+
+sbom:
+  command: ["uvx", "--from", "git+https://github.com/ocx-sh/ocx-mirror-sdk@0123456789abcdef0123456789abcdef01234567", "ocx-mirror-sbom-syft"]
+  timeout_seconds: 900

@@ -1,9 +1,9 @@
 [metadata]
 lock_version = 4
 declaration_hash_version = 1
-declaration_hash = "sha256:c0c945c48f830f07230d1c18a89d86ccb60d7c42abbf9843374c4896ac5435b9"
+declaration_hash = "sha256:a0116e5d0d4c2c36aa1ec9f25ae5078098757239f11a46f23c2adda642be50e7"
 generated_by = "ocx 0.6.8"
-generated_at = "2026-12-02T18:08:25Z"
+generated_at = "2026-12-04T04:30:54Z"
 
 [[tool]]
 name = "bazelisk"
@@ -46,6 +46,19 @@ declared = "ocx.sh/bazelbuild/bazel:9.2.0"
 "windows/amd64" = "sha256:d2e5c396805d0a0e5037f76b03cce191d2518a59f2399efcaeff4673f06fb9a4"
 
 [[tool]]
+name = "cargo-cyclonedx"
+group = "default"
+repository = "ocx.sh/cyclonedx/cargo-cyclonedx"
+declared = "ocx.sh/cyclonedx/cargo-cyclonedx:0.5.9"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:ad009ae95d2bf3034a2b5f8add3436a375927a60683f6f9a074b38b3ec06e30e"
+"darwin/arm64" = "sha256:eca90d097192cac953bf5cde3b378b0c377aa7c7008f7fa9290c975f850da9c0"
+"linux/amd64" = "sha256:a64eb97856beda4551c4c66fdf569d46970d7949e768bdbc8e2cf2156046baa4"
+"linux/arm64+libc.glibc" = "sha256:56022a684a164ca94319a7b68ab26ee6dcecf5548ea8fe039cf8ce7d9dc3619c"
+"windows/amd64" = "sha256:377e262a27f9318e0eff340ec4ada6dc65727c20387c6ecdcfd16edd199e0b17"
+
+[[tool]]
 name = "cosign"
 group = "default"
 repository = "ocx.sh/sigstore/cosign"
@@ -71,6 +84,19 @@ declared = "ocx.sh/git-cliff/git-cliff:2.14.2"
 "linux/arm64" = "sha256:0ef5b24785e0c82e9e71b6695908c74c0d80b3273080ba10efdd8c416f23cbe4"
 "windows/amd64" = "sha256:a60055c818e4dc5856f76d5e3419bbbf4cba33f25ba9b70a6f3f81bacb5f5b43"
 "windows/arm64" = "sha256:2a6cd5be4e38a61f1295871321487f1e2e2fd4d9f3dea2368898625f7a5b1f9a"
+
+[[tool]]
+name = "jq"
+group = "default"
+repository = "ocx.sh/jqlang/jq"
+declared = "ocx.sh/jqlang/jq:1.8.2"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:f750c91d28769d12298ba9a4c10340152fcbdd48c48102bf275c21d736cc72a2"
+"darwin/arm64" = "sha256:c5cf10597aacad9b7925f937c966ec72145ea6a40f7f7ef4cac11f90c43130b1"
+"linux/amd64" = "sha256:913ff41f5e643a73c17a2e560e349d8eea255f50b293156e58da15b957baacae"
+"linux/arm64" = "sha256:81b771e5c4e9b70cfeb19c825ca2b00a5078c238e7d3175eee9d772cedda006b"
+"windows/amd64" = "sha256:bab93861d95a25d33163cc9499cb17bb109028d6537ca55b8427af21c1fdc989"
 
 [[tool]]
 name = "lychee"
@@ -283,6 +309,19 @@ declared = "ocx.sh/ocx/cli:0.6.8_20261115222333"
 "windows/arm64" = "sha256:e02631668c2f14683900fd5a8cb6e144ce28a95a96833c78c826671252a4c50c"
 
 [[tool]]
+name = "cargo-cyclonedx"
+group = "test"
+repository = "ocx.sh/cyclonedx/cargo-cyclonedx"
+declared = "ocx.sh/cyclonedx/cargo-cyclonedx:0.5.9"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:ad009ae95d2bf3034a2b5f8add3436a375927a60683f6f9a074b38b3ec06e30e"
+"darwin/arm64" = "sha256:eca90d097192cac953bf5cde3b378b0c377aa7c7008f7fa9290c975f850da9c0"
+"linux/amd64" = "sha256:a64eb97856beda4551c4c66fdf569d46970d7949e768bdbc8e2cf2156046baa4"
+"linux/arm64+libc.glibc" = "sha256:56022a684a164ca94319a7b68ab26ee6dcecf5548ea8fe039cf8ce7d9dc3619c"
+"windows/amd64" = "sha256:377e262a27f9318e0eff340ec4ada6dc65727c20387c6ecdcfd16edd199e0b17"
+
+[[tool]]
 name = "cosign"
 group = "test"
 repository = "ocx.sh/sigstore/cosign"
@@ -294,6 +333,19 @@ declared = "ocx.sh/sigstore/cosign:3.1.1"
 "linux/amd64" = "sha256:10d3ef6ef2d9a37e8239db2c67576b399eb6b30d7395f5f507c0c16b5c109637"
 "linux/arm64" = "sha256:95a2764e4fe976b3f0c1a3576cd67041f35ebf4a1c0d36f21da6de27604045bc"
 "windows/amd64" = "sha256:e14e23c3c751b9cd0d45e449f4a0a99837e91e2874dba661afc2fcdaba8dda3c"
+
+[[tool]]
+name = "jq"
+group = "test"
+repository = "ocx.sh/jqlang/jq"
+declared = "ocx.sh/jqlang/jq:1.8.2"
+
+[tool.platforms]
+"darwin/amd64" = "sha256:f750c91d28769d12298ba9a4c10340152fcbdd48c48102bf275c21d736cc72a2"
+"darwin/arm64" = "sha256:c5cf10597aacad9b7925f937c966ec72145ea6a40f7f7ef4cac11f90c43130b1"
+"linux/amd64" = "sha256:913ff41f5e643a73c17a2e560e349d8eea255f50b293156e58da15b957baacae"
+"linux/arm64" = "sha256:81b771e5c4e9b70cfeb19c825ca2b00a5078c238e7d3175eee9d772cedda006b"
+"windows/amd64" = "sha256:bab93861d95a25d33163cc9499cb17bb109028d6537ca55b8427af21c1fdc989"
 
 [[tool]]
 name = "uv"

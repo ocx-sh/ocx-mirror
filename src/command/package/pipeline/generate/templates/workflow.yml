@@ -21,7 +21,7 @@ concurrency:
 {DISCOVER_PERMISSIONS}    outputs:
       has_new: ${{ steps.plan.outputs.has_new }}
       versions: ${{ steps.plan.outputs.versions }}
-      target: ${{ steps.plan.outputs.target }}
+      target: ${{ steps.plan.outputs.target }}{DISCOVER_BUILD_OUTPUTS}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
 {NO_PERSIST}
@@ -51,7 +51,7 @@ concurrency:
           # but a run with one new version AND one drifted version does. Patching
           # is human-dispatched (`pipeline patch`); `has_drift` only reports.
           echo "versions=$(jq -c '[.versions[] | select(.kind != "metadata-drift") | {version, platforms, kind}]' plan.json)" >> "${GITHUB_OUTPUT}"
-          echo "target=$(jq -r '.target' plan.json)" >> "${GITHUB_OUTPUT}"
+          echo "target=$(jq -r '.target' plan.json)" >> "${GITHUB_OUTPUT}"{DISCOVER_BUILD_STEP}
       # Ship the resolved plan (asset URLs included) to the prepare legs so
       # they never re-run the source crawl — one crawl per run instead of N+1,
       # which blew the shared GitHub GraphQL points budget (issue #160).
@@ -64,22 +64,22 @@ concurrency:
   prepare:
     needs: discover
     if: {IF_OPEN}needs.discover.outputs.has_new == 'true'{IF_CLOSE}
-    runs-on: ubuntu-latest
+    runs-on: {PREPARE_RUNS_ON}
 {PREPARE_PERMISSIONS}    strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJson(needs.discover.outputs.versions) }}
+        {PREPARE_MATRIX}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
 {NO_PERSIST}
       - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
         with:
           version: "{OCX_CLI_VERSION}"
-          groups: default{CACHE_PREPARE}
+          {PREPARE_OCX_INPUTS}{CACHE_PREPARE}{PREPARE_TOOLCHAIN}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: plan
-      - name: Prepare ${{ matrix.version.version }}
+      - name: {PREPARE_STEP_NAME}{PREPARE_STEP_SETTINGS}
         # `--plan` feeds prepare the asset URLs the discover crawl already
         # resolved, so this leg never re-runs the source generator. N parallel
         # legs each re-crawling exhausted the shared GitHub GraphQL points
@@ -87,17 +87,17 @@ concurrency:
         # GITHUB_TOKEN needed: asset downloads are plain HTTP.
         run: |
           set -euo pipefail
-          ocx-mirror package pipeline prepare{SPEC_ARG} --version "${{ matrix.version.version }}" --plan plan.json
-{PREPARE_FLATTEN}
+          {PREPARE_RUN}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: bundle-${{ matrix.version.version }}
+          name: {PREPARE_ARTIFACT}
           path: bundles/
           retention-days: 1
 
   test:
     needs: [discover, prepare]
-    if: {IF_OPEN}needs.discover.outputs.has_new == 'true'{IF_CLOSE}
+    # `!cancelled()`: a failed prepare must not skip the test job; the missing bundle reds its leg.
+    if: ${{ !cancelled() && {IF_OPEN}needs.discover.outputs.has_new == 'true'{IF_CLOSE} }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +112,7 @@ concurrency:
           version: "{OCX_CLI_VERSION}"
           # Absent matrix keys evaluate empty: no project is loaded unless the platform declares `toolchain`.
           project: ${{ matrix.ocx_project }}
-          groups: ${{ matrix.ocx_groups }}{CACHE_TEST}
+          groups: ${{ matrix.ocx_groups }}{CACHE_TEST}{TEST_TOOLCHAIN}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: bundle-*
@@ -137,6 +137,7 @@ concurrency:
             | head -n1 | tr -d '\r' || true)
           export CI_JOB_URL
           VERSIONS='${{ needs.discover.outputs.versions }}'
+          ANY_FAILED=0
           for VERSION in $(echo "${VERSIONS}" | jq -r '.[].version' | tr -d '\r'); do
             # Skip versions whose declared platform set excludes this matrix
             # leg's platform. `discover` lists, per version, only the platforms
@@ -156,6 +157,10 @@ concurrency:
 {TEST_TARGET_RESOLVE}
 {TEST_RUN_STEPS}
           done
+          # Every version's JUnit is written before the job fails.
+          if [ "${ANY_FAILED}" -ne 0 ]; then
+            exit 1
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
@@ -199,7 +204,7 @@ concurrency:
           # Announcing into the index is opt-in via `announce:` in mirror.yml.
           # An absent secret degrades: the run pushes and records the announce
           # as skipped in run-summary.json rather than failing.
-          OCX_ANNOUNCE_TOKEN: ${{ secrets.OCX_ANNOUNCE_TOKEN }}{SIGN_ENV}
+          OCX_ANNOUNCE_TOKEN: ${{ secrets.OCX_ANNOUNCE_TOKEN }}{PUSH_BUILD_ENV}{SIGN_ENV}
         run: |
           set -euo pipefail
           # Resolve this push job's html_url so the Discord embed can link

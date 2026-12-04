@@ -1,0 +1,16 @@
+# expect: cargo.toolchain_file
+# expect: inside the spec directory
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  toolchain_file: ../rust-toolchain.toml
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

@@ -6,8 +6,9 @@
 
 mod aux_workflows;
 mod backfill;
+mod build;
 mod drift;
-mod matrix;
+pub(crate) mod matrix;
 mod permissions;
 mod sbom;
 mod slot;
@@ -18,6 +19,7 @@ mod slot;
 // itself call (which `-D unused-imports` would then reject).
 use aux_workflows::*;
 use backfill::*;
+use build::*;
 use drift::*;
 use matrix::*;
 use permissions::*;
@@ -363,6 +365,21 @@ fn render_workflow(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         "mirror",
     );
 
+    let prepare = if has_build(spec) {
+        BUILD_PREPARE
+    } else {
+        ARCHIVE_PREPARE
+    };
+    let prepare_run = if has_build(spec) {
+        BUILD_PREPARE_RUN.replace("{SPEC_ARG}", &slot.spec_arg())
+    } else {
+        format!(
+            "ocx-mirror package pipeline prepare{} --version \"${{{{ matrix.version.version }}}}\" --plan plan.json\n{}",
+            slot.spec_arg(),
+            prepare_flatten_script(is_env, spec.sbom.is_some())
+        )
+    };
+
     let workflow = WORKFLOW_TEMPLATE
         .replace("{OCX_MIRROR_VERSION}", VERSION)
         .replace("{OCX_MIRROR_REV}", git_sha_short())
@@ -373,11 +390,29 @@ fn render_workflow(spec: &MirrorSpec, slot: &SpecSlot) -> String {
         .replace("{SCHEDULE_BLOCK}", &schedule_block)
         .replace("{PLAN_ARTIFACT_PATH}", plan_artifact_path(is_pypi))
         .replace("{DERIVED_LOCKS_ARTIFACT}", &derived_locks_artifact(is_pypi))
+        .replace("{PREPARE_RUNS_ON}", prepare.runs_on)
+        .replace("{PREPARE_MATRIX}", prepare.matrix)
+        .replace("{PREPARE_OCX_INPUTS}", prepare.ocx_inputs)
         .replace(
-            "{PREPARE_FLATTEN}",
-            &prepare_flatten_script(is_env, spec.sbom.is_some()),
+            "{PREPARE_TOOLCHAIN}",
+            if has_build(spec) { TOOLCHAIN_ACTIVATE_STEP } else { "" },
         )
+        .replace("{PREPARE_STEP_NAME}", prepare.step_name)
+        .replace("{PREPARE_STEP_SETTINGS}", prepare.step_settings)
+        .replace("{PREPARE_ARTIFACT}", prepare.artifact)
+        .replace("{PREPARE_RUN}", &prepare_run)
+        .replace("{DISCOVER_BUILD_OUTPUTS}", discover_outputs(spec))
+        .replace("{DISCOVER_BUILD_STEP}", &discover_step(spec))
+        .replace("{PUSH_BUILD_ENV}", push_env(spec))
         .replace("{TEST_MATRIX_ENTRIES}", &matrix_entries)
+        .replace(
+            "{TEST_TOOLCHAIN}",
+            if any_toolchain(&matrix) {
+                TOOLCHAIN_ACTIVATE_STEP
+            } else {
+                ""
+            },
+        )
         .replace(
             "{TEST_TARGET_RESOLVE}",
             &test_target_resolve_script(is_env, libc_wheels_keys),

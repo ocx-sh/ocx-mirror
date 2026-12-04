@@ -15,6 +15,14 @@ mod support;
 
 #[path = "tests/bin_scan_drift.rs"]
 mod bin_scan_drift;
+#[path = "tests/build_wire.rs"]
+mod build_wire;
+#[path = "tests/cargo.rs"]
+mod cargo;
+#[path = "tests/consumer.rs"]
+mod consumer;
+#[path = "tests/facts.rs"]
+mod facts;
 #[path = "tests/metadata_drift.rs"]
 mod metadata_drift;
 #[path = "tests/pylock.rs"]
@@ -23,3 +31,5 @@ mod pylock;
 mod pypi;
 #[path = "tests/report.rs"]
 mod report;
+#[path = "tests/toolchain_parity.rs"]
+mod toolchain_parity;

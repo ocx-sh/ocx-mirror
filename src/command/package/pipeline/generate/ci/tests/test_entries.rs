@@ -423,3 +423,150 @@ fn bare_wheels_spec_keeps_the_native_linux_leg_bare() {
     );
     assert_eq!(metadata, "bundles/1.0.0/plain.json");
 }
+
+// ── prerequisite: every version's JUnit is written, the job fails after ──
+
+/// The rendered "Run tests for all versions" script with its `${{ }}`
+/// expressions replaced by fixed values for a two-version, one-test leg.
+fn rendered_test_loop_script() -> String {
+    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&workflow_for("mirror-minimal.yml")).unwrap();
+    let steps = workflow["jobs"]["test"]["steps"].as_sequence().unwrap();
+    let step = steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some("Run tests for all versions"))
+        .expect("the test job carries the version loop step");
+    let mut script = step["run"].as_str().unwrap().to_string();
+    let versions =
+        r#"[{"version":"1.0.0","platforms":["linux/amd64"]},{"version":"2.0.0","platforms":["linux/amd64"]}]"#;
+    let tests = r#"[{"name":"version","kind":"command","command":"x"}]"#;
+    for (expr, value) in [
+        ("${{ needs.discover.outputs.versions }}", versions),
+        ("${{ toJson(matrix.tests) }}", tests),
+        ("${{ matrix.platform }}", "linux/amd64"),
+        ("${{ matrix.platform_slug }}", "linux_amd64"),
+        ("${{ matrix.container_id }}", "_native_"),
+        ("${{ matrix.shell }}", "bash"),
+        ("${{ github.repository }}", "o/r"),
+        ("${{ github.run_id }}", "1"),
+    ] {
+        script = script.replace(expr, value);
+    }
+    assert!(!script.contains("${{"), "unsubstituted expression in:\n{script}");
+    script
+}
+
+#[test]
+fn a_failing_version_does_not_stop_the_later_versions_and_fails_the_job_after_the_loop() {
+    let dir = tempdir().unwrap();
+    // `gh` answers nothing; `ocx` fails for version 1.0.0 only.
+    for (name, body) in [
+        ("gh", "#!/usr/bin/env bash\nexit 0\n"),
+        (
+            "ocx",
+            "#!/usr/bin/env bash\ncase \"$*\" in *:1.0.0*) exit 3 ;; esac\nexit 0\n",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let script_path = dir.path().join("step.sh");
+    std::fs::write(&script_path, rendered_test_loop_script()).unwrap();
+
+    let output = std::process::Command::new("bash")
+        .arg(&script_path)
+        .current_dir(dir.path())
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .expect("the test loop must run under bash");
+
+    let first = std::fs::read_to_string(dir.path().join("junit/junit-1.0.0-linux_amd64-_native_.xml")).unwrap();
+    let second = std::fs::read_to_string(dir.path().join("junit/junit-2.0.0-linux_amd64-_native_.xml")).unwrap();
+    assert!(
+        first.contains("failures=\"1\""),
+        "first version must record its failure:\n{first}"
+    );
+    assert!(
+        second.contains("failures=\"0\""),
+        "second version must still run:\n{second}"
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "job must fail after the loop: {output:?}"
+    );
+}
+
+#[test]
+fn the_test_job_runs_after_a_failed_prepare_but_not_after_a_cancel() {
+    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&workflow_for("mirror-minimal.yml")).unwrap();
+    let condition = workflow["jobs"]["test"]["if"].as_str().unwrap();
+    assert!(condition.contains("!cancelled()"), "test.if: {condition}");
+}
+
+const TEST_TOOLCHAIN_SPEC: &str = r#"
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+assets:
+  linux/amd64:
+    - "^tool-.*\\.tar\\.gz$"
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+    toolchain: { project: ocx.toml, groups: [test] }
+tests:
+  - name: version
+    command: tool --version
+"#;
+
+fn test_job_step_names(yaml: &str) -> Vec<String> {
+    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&workflow_of(yaml)).unwrap();
+    workflow["jobs"]["test"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(|step| step["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// setup-ocx activates only the `default` group, so a test toolchain's own
+/// groups reach `PATH` through the same activation step the build legs use.
+#[test]
+fn a_test_toolchain_activates_its_groups_in_the_test_job() {
+    let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(&workflow_of(TEST_TOOLCHAIN_SPEC)).unwrap();
+    let steps = workflow["jobs"]["test"]["steps"].as_sequence().unwrap();
+    let step = steps
+        .iter()
+        .find(|step| step["name"].as_str() == Some("Activate the toolchain groups"))
+        .expect("test job must activate the toolchain groups");
+    assert_eq!(step["if"].as_str(), Some("matrix.ocx_groups"));
+    assert_eq!(
+        step["env"]["TOOLCHAIN_GROUPS"].as_str(),
+        Some("${{ matrix.ocx_groups }}")
+    );
+}
+
+#[test]
+fn a_spec_without_a_test_toolchain_renders_no_activation_step() {
+    let spec = TEST_TOOLCHAIN_SPEC.replace("    toolchain: { project: ocx.toml, groups: [test] }\n", "");
+    assert!(!spec.contains("toolchain"));
+    assert!(
+        !test_job_step_names(&spec)
+            .iter()
+            .any(|name| name == "Activate the toolchain groups")
+    );
+}
