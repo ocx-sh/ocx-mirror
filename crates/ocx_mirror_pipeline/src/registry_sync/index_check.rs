@@ -23,6 +23,7 @@ use ocx_exit::ExitCode;
 use ocx_index::{CatalogDocument, IndexStore};
 use ocx_mirror_error::MirrorError;
 use ocx_mirror_spec::{IndexCopy, IndexSignature, RegistrySource};
+use ocx_package::requires_gate::OcxRequiresGate;
 use ocx_sign::detached::{CatalogExpiry, CatalogJudgement, judge_catalog};
 use ocx_sign::sign::state::SigningStatePaths;
 use ocx_sign::verify::resolve_policy_trust_roots;
@@ -453,11 +454,15 @@ async fn resolve_trust_roots(
         .flat_map(|policy| &policy.backends)
         .any(|backend| matches!(backend, PolicyBackend::Keyless(_)));
     let instances = if keyless {
+        // The vendored ocx_config at the lockstep workspace version parses a chain document, so that
+        // version answers its `requires.ocx` exactly as `ocx` on the same host does.
+        let requires_gate = OcxRequiresGate::linked_workspace();
         let inputs = ConfigInputs {
             explicit_path: None,
             explicit_project_path: None,
             cwd: None,
             received_config_list: None,
+            requires_gate: &requires_gate,
         };
         ConfigLoader::load(inputs)
             .await
