@@ -10,18 +10,22 @@ use std::path::PathBuf;
 use ocx_console::DataInterface;
 
 use crate::command::package::pipeline::plan::{
-    PlanReport, PlanVersionEntry, PlanVersionKind, derive_one_pypi_lock, derived_lock_filename, pylock_interpreter_pin,
-    pylock_target_platform, resolve_uv_python, wheel_target_constraints,
+    PlanReport, PlanVersionEntry, PlanVersionKind, check_plan_for_consumer, derive_one_pypi_lock,
+    derived_lock_filename, pylock_interpreter_pin, pylock_target_platform, resolve_uv_python, wheel_target_constraints,
 };
 use crate::command::package::sync::list_upstream_versions;
 use crate::error::MirrorError;
 use crate::normalizer;
+use crate::pipeline::build::BuildStep;
 use crate::pipeline::mirror_task::{MirrorTask, SbomTask, VariantContext};
 use crate::pipeline::orchestrator::{self, ConcurrencyParams};
 use crate::pipeline::python_prepare::{self, SelectedWheel, WheelEnvTask};
 use crate::resolver;
 use crate::resolver::asset_resolution::AssetResolution;
 use crate::spec::{self, MirrorSpec};
+
+mod build_task;
+mod bundles_dir;
 
 /// `ocx-mirror package pipeline prepare` subcommand.
 ///
@@ -47,18 +51,53 @@ pub struct Prepare {
     /// one crawl per pipeline run instead of one per prepare leg (issue #160).
     #[arg(long)]
     pub plan: Option<PathBuf>,
+
+    /// Prepare only this platform key (a `platforms:` key of the spec);
+    /// repeatable. Required for a build; refused for `pylock`/`pypi`.
+    #[arg(long = "platform", value_name = "KEY")]
+    pub platform: Vec<String>,
+
+    /// After a successful prepare, write the hand-off layout `test`, `sbom` and
+    /// `push --bundles-dir` read into this directory.
+    #[arg(long)]
+    pub bundles_dir: Option<PathBuf>,
+}
+
+/// The directory holding the spec, as an absolute path. A bare `mirror.yml`
+/// has an empty parent, which means the current directory. A build recipe is
+/// resolved against it and run with it as cwd, so a relative path would
+/// depend on where each child starts.
+pub(crate) fn absolute_spec_dir(spec_path: &std::path::Path) -> Result<PathBuf, MirrorError> {
+    let parent = spec_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    std::path::absolute(parent)
+        .map_err(|e| MirrorError::ExecutionFailed(vec![format!("resolving {}: {e}", parent.display())]))
 }
 
 impl Prepare {
     pub async fn execute(&self, _printer: &DataInterface) -> Result<(), MirrorError> {
         let spec_path = &self.spec;
         let spec = spec::load_spec(spec_path).await?;
-        let spec_dir = spec_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+        let spec_dir = absolute_spec_dir(spec_path)?;
 
         let work_dir = self
             .work_dir
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from(".ocx-mirror"));
+
+        self.check_platform_flags(&spec)?;
+        // Before any download, interpreter lookup or registry call.
+        let plan = match &self.plan {
+            Some(plan_path) => {
+                let plan = read_plan(plan_path).await?;
+                check_plan_for_consumer(&plan, &spec)?;
+                Some(plan)
+            }
+            None => None,
+        };
+        self.check_build_names_platform(&spec, plan.as_ref())?;
 
         // Env-package sources (`pylock`, `pypi`) take a parallel env-prepare
         // path: wheels are re-selected from a lock (committed for `pylock`,
@@ -68,10 +107,10 @@ impl Prepare {
             return self.execute_pylock(&spec, &spec_dir, &work_dir).await;
         }
 
-        let tasks = match &self.plan {
-            Some(plan_path) => {
-                let plan = read_plan(plan_path).await?;
-                build_tasks_from_plan(&spec, &spec_dir, &self.spec, &plan, &self.version)?
+        let tasks = match &plan {
+            Some(plan) => build_tasks_from_plan(&spec, &spec_dir, &self.spec, plan, &self.version)?,
+            None if matches!(spec.source, spec::Source::Cargo { .. }) => {
+                build_cargo_tasks_for_version(&spec, &spec_dir, &self.version).await?
             }
             None => build_tasks_for_version(&spec, &spec_dir, &self.version).await?,
         };
@@ -81,6 +120,18 @@ impl Prepare {
                 "version '{}' not found in upstream source or no platforms resolved",
                 self.version
             )]));
+        }
+
+        let (tasks, missing) = filter_tasks_by_platform(tasks, &self.platform);
+        for key in &missing {
+            log::warn!(
+                "[{}] version {} has no platform '{key}'; nothing to prepare for it",
+                spec.name,
+                self.version
+            );
+        }
+        if tasks.is_empty() {
+            return Ok(());
         }
 
         log::info!(
@@ -104,7 +155,8 @@ impl Prepare {
             ),
         };
 
-        let manifest = orchestrator::prepare_version(&tasks, &work_dir, &http_client, &concurrency).await?;
+        let builds = std::sync::Arc::new(host_builds(&spec)?);
+        let manifest = orchestrator::prepare_version(&tasks, &work_dir, &http_client, &concurrency, builds).await?;
 
         // `manifest.version` is the tag the run actually published under — the
         // plan's own string on the `--plan` path, the resolved stamp on the
@@ -112,6 +164,10 @@ impl Prepare {
         // in a different directory from its bundles (issue #35).
         let manifest_path = work_dir.join(&manifest.version).join("manifest.json");
         println!("{}", manifest_path.display());
+
+        if let Some(dir) = &self.bundles_dir {
+            bundles_dir::export_bundles(&manifest, dir).await?;
+        }
 
         log::debug!(
             "[{}] Prepared {} bundles for version {}",
@@ -121,6 +177,48 @@ impl Prepare {
         );
 
         Ok(())
+    }
+
+    /// `--platform` must name `spec.platforms` keys and is meaningless for env
+    /// sources, whose platforms come from the lock.
+    fn check_platform_flags(&self, spec: &MirrorSpec) -> Result<(), MirrorError> {
+        if self.platform.is_empty() {
+            return Ok(());
+        }
+        if spec.source.is_env() {
+            return Err(MirrorError::SpecUsageError(
+                "--platform does not apply to pylock/pypi sources: their platforms come from the lock".to_string(),
+            ));
+        }
+        for key in &self.platform {
+            if !spec
+                .platforms
+                .as_ref()
+                .is_some_and(|map| map.contains_key(key.as_str()))
+            {
+                return Err(MirrorError::SpecUsageError(format!(
+                    "--platform '{key}' is not a key of the spec's `platforms:`"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// A build runs one platform per prepare. Returns whether this run is a build.
+    fn check_build_names_platform(&self, spec: &MirrorSpec, plan: Option<&PlanReport>) -> Result<bool, MirrorError> {
+        let builds = match plan {
+            Some(plan) => plan_entries_for_version(plan, &self.version)
+                .iter()
+                .any(|entry| entry.build.is_some()),
+            None => spec.build_kind().is_some(),
+        };
+        if builds && self.platform.is_empty() {
+            return Err(MirrorError::SpecUsageError(format!(
+                "version '{}' is a build (`versions[].build`): it builds per platform, pass --platform, one prepare per platform",
+                self.version
+            )));
+        }
+        Ok(builds)
     }
 
     /// Env-prepare path for `source.type: pylock`/`pypi` specs — the parallel
@@ -252,6 +350,10 @@ impl Prepare {
         let manifest_path = work_dir.join(&published_tag).join("env-manifest.json");
         println!("{}", manifest_path.display());
 
+        if let Some(dir) = &self.bundles_dir {
+            bundles_dir::export_env_version(&work_dir.join(&published_tag), &published_tag, dir).await?;
+        }
+
         log::debug!(
             "[{}] Prepared {} env packages for version {}",
             spec.name,
@@ -261,6 +363,24 @@ impl Prepare {
 
         Ok(())
     }
+}
+
+/// Keeps the tasks whose platform key is in `keys` (all of them when `keys` is
+/// empty) and returns the requested keys no task carries.
+fn filter_tasks_by_platform(tasks: Vec<MirrorTask>, keys: &[String]) -> (Vec<MirrorTask>, Vec<String>) {
+    if keys.is_empty() {
+        return (tasks, Vec::new());
+    }
+    let missing = keys
+        .iter()
+        .filter(|key| !tasks.iter().any(|task| task.platform.to_string() == **key))
+        .cloned()
+        .collect();
+    let kept = tasks
+        .into_iter()
+        .filter(|task| keys.contains(&task.platform.to_string()))
+        .collect();
+    (kept, missing)
 }
 
 /// Build [`WheelEnvTask`]s for `version` from the committed pylock.
@@ -751,6 +871,16 @@ fn build_tasks_from_plan(
         )));
     }
 
+    tasks_from_entry(spec, spec_dir, entry)
+}
+
+/// One task per applicable asset of a plan entry. Shared by `--plan` and the
+/// plan-less cargo path, which derives the entry with the plan's own function.
+pub(crate) fn tasks_from_entry(
+    spec: &MirrorSpec,
+    spec_dir: &std::path::Path,
+    entry: &PlanVersionEntry,
+) -> Result<Vec<MirrorTask>, MirrorError> {
     let effective_variants = spec.effective_variants();
     let variant = effective_variants
         .iter()
@@ -790,6 +920,13 @@ fn build_tasks_from_plan(
                 exclude: Vec::new(),
             });
 
+        let build = build_task::step_for(spec, spec_dir, entry, asset)?;
+        // A cargo build is created in ocx's verify mode: the bins check of
+        // the build step proves the names, and create proves the files.
+        let bin_scan = match build {
+            Some(BuildStep::Cargo(_)) => spec::BinScanMode::Verify,
+            _ => variant.bin_scan,
+        };
         tasks.push(MirrorTask {
             version: entry.source_version.clone(),
             normalized_version: entry.version.clone(),
@@ -798,7 +935,7 @@ fn build_tasks_from_plan(
             asset_name: asset.asset_name.clone(),
             target: spec.target.clone(),
             metadata_config: variant.metadata.clone(),
-            bin_scan: variant.bin_scan,
+            bin_scan,
             libc_lint: variant.libc_lint,
             verify_config: spec.verify.clone(),
             asset_digest: policy.apply(asset.digest.as_ref()),
@@ -811,10 +948,60 @@ fn build_tasks_from_plan(
                 is_default: variant.is_default,
             }),
             sbom: SbomTask::for_ci_prepare(spec.sbom.as_ref()),
+            build,
         });
     }
 
     Ok(tasks)
+}
+
+/// The plan-less cargo path: list the index, derive the requested version's
+/// entry with the plan's own function, and build its tasks like `--plan` does.
+async fn build_cargo_tasks_for_version(
+    spec: &MirrorSpec,
+    spec_dir: &std::path::Path,
+    version: &str,
+) -> Result<Vec<MirrorTask>, MirrorError> {
+    use crate::command::package::pipeline::plan::cargo::{CargoSource, resolved_version};
+
+    let source = CargoSource::from_spec(spec, spec_dir).await?;
+    let build_ts = normalizer::build_timestamp(&spec.build_timestamp);
+    for upstream in source.discover().await? {
+        let Ok(tag) = normalizer::normalize_version(&upstream.version.to_string(), &build_ts) else {
+            continue;
+        };
+        if upstream.version.to_string() != version && tag != version {
+            continue;
+        }
+        let platforms: Vec<String> = resolved_version(&source.params, spec, &upstream, tag.clone())?
+            .platforms
+            .iter()
+            .map(|asset| asset.platform.to_string())
+            .collect();
+        let entry = source
+            .entry(spec, &upstream, tag, platforms, PlanVersionKind::New)
+            .await?;
+        return tasks_from_entry(spec, spec_dir, &entry);
+    }
+    Ok(Vec::new())
+}
+
+/// The build executor for this spec: `sign:` env names leave the build
+/// children's environment, and the `url_rewrite` target is as trusted as the index.
+fn host_builds(spec: &MirrorSpec) -> Result<orchestrator::HostBuilds, MirrorError> {
+    let rewrite = spec::UrlRewrite::resolve(spec.source.url_rewrite())?;
+    Ok(orchestrator::HostBuilds {
+        sign_env_names: spec
+            .sign
+            .iter()
+            .flat_map(|sign| sign.env_names().into_keys().map(str::to_owned))
+            .collect(),
+        extra_trusted_hosts: rewrite
+            .and_then(|r| url::Url::parse(&r.to).ok())
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .into_iter()
+            .collect(),
+    })
 }
 
 /// Build `MirrorTask`s for a specific version string across all resolved platforms.
@@ -881,6 +1068,13 @@ async fn build_tasks_for_version(
                                 exclude: Vec::new(),
                             });
 
+                        let build = build_task::step_for_crawled(
+                            spec,
+                            spec_dir,
+                            &tagged,
+                            &version_info.version,
+                            platform_asset,
+                        )?;
                         tasks.push(MirrorTask {
                             version: version_info.version.clone(),
                             normalized_version: tagged.clone(),
@@ -902,6 +1096,7 @@ async fn build_tasks_for_version(
                                 is_default: variant.is_default,
                             }),
                             sbom: SbomTask::for_ci_prepare(spec.sbom.as_ref()),
+                            build,
                         });
                     }
                 }

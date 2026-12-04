@@ -199,6 +199,7 @@ fn plan_entry_lookup_accepts_the_bare_version_of_a_stamped_entry() {
         variant: None,
         assets: Vec::new(),
         pylock: None,
+        ..Default::default()
     };
     let plan = PlanReport {
         schema_version: crate::command::package::pipeline::plan::PLAN_SCHEMA_VERSION,

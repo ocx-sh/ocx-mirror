@@ -18,7 +18,7 @@ use ocx_package::version::Version;
 use super::platform_keys::{infer_libc_from_image, infer_shell_from_image, libc_family_feature};
 use super::{
     AnnounceConfig, ContainerConfig, ExcludeEntry, KeyConfig, KeylessConfig, MirrorSpec, NotifyConfig, OcxMirrorConfig,
-    PlatformConfig, Ref, SignConfig, TestEntry,
+    PlatformConfig, Ref, SignConfig, TestEntry, ToolchainConfig,
 };
 use super::{
     CRON_RE, DISCORD_USER_ID_RE, GHA_SECRET_NAME_RE, GIT_REV_RE, INDEX_PACKAGE_RE, TEST_NAME_RE, applicability_key,
@@ -312,6 +312,27 @@ pub fn validate_member_filters<'a>(
     }
 }
 
+/// Validate one `ToolchainConfig` (`project` + `groups`); `label` names the
+/// field in each message (`build.toolchain`, `platforms: 'linux/amd64': toolchain`).
+pub fn validate_toolchain(label: &str, toolchain: &ToolchainConfig, errors: &mut Vec<String>) {
+    // Rendered into a matrix value; `,` joins groups.
+    let bad = |v: &str, extra: &[char]| {
+        v.is_empty()
+            || v.chars()
+                .any(|c| c.is_control() || c == '"' || c == '\\' || extra.contains(&c))
+    };
+    if bad(&toolchain.project, &[]) {
+        errors.push(format!(
+            "{label}.project must be a non-empty path without quotes, backslashes or control characters"
+        ));
+    }
+    if toolchain.groups.iter().any(|g| bad(g, &[',', ' '])) {
+        errors.push(format!(
+            "{label}.groups entries must be non-empty names without commas, spaces, quotes or control characters"
+        ));
+    }
+}
+
 /// Validate `platforms:` map: valid platform keys, runner present, container
 /// image format, shell defaults for known distros, explicit shell required for
 /// unknown, per-container `setup:` commands, plus per-platform version
@@ -379,22 +400,7 @@ pub fn validate_platforms(platforms: &HashMap<String, PlatformConfig>, errors: &
                     "platforms: '{key}': toolchain cannot be combined with containers (container legs never load the host project)"
                 ));
             }
-            // Rendered into a matrix value; `,` joins groups.
-            let bad = |v: &str, extra: &[char]| {
-                v.is_empty()
-                    || v.chars()
-                        .any(|c| c.is_control() || c == '"' || c == '\\' || extra.contains(&c))
-            };
-            if bad(&toolchain.project, &[]) {
-                errors.push(format!(
-                    "platforms: '{key}': toolchain.project must be a non-empty path without quotes, backslashes or control characters"
-                ));
-            }
-            if toolchain.groups.iter().any(|g| bad(g, &[',', ' '])) {
-                errors.push(format!(
-                    "platforms: '{key}': toolchain.groups entries must be non-empty names without commas, spaces, quotes or control characters"
-                ));
-            }
+            validate_toolchain(&format!("platforms: '{key}': toolchain"), toolchain, errors);
         }
 
         if let Some(containers) = &config.containers {

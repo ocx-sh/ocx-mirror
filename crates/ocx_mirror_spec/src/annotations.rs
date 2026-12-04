@@ -111,6 +111,39 @@ pub(crate) fn push_args_for(provider: Option<&str>, annotations: &BTreeMap<Strin
         .collect()
 }
 
+/// The value a provenance key carries when the legs of an index disagree.
+pub const MIXED: &str = "mixed";
+
+/// The per-version provenance overlay: for every
+/// key any pushed leg claims, the value all of the resulting index's platforms
+/// share, else [`MIXED`].
+///
+/// `existing` is the published index's annotations when a `backfill-partial`
+/// version retains platforms this run does not push; each key must agree with
+/// it too, and a key it lacks counts as a disagreement. `mixed`, not omission,
+/// because ocx merges index annotations with `extend`: an omitted key would
+/// keep a stale claim.
+pub fn provenance_overlay(
+    legs: &[BTreeMap<String, String>],
+    existing: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let keys: std::collections::BTreeSet<&String> = legs.iter().flat_map(BTreeMap::keys).collect();
+    keys.into_iter()
+        .map(|key| {
+            let mut values: Vec<Option<&String>> = legs.iter().map(|leg| leg.get(key)).collect();
+            values.extend(existing.map(|existing| existing.get(key)));
+            let value = match values.first() {
+                Some(Some(first)) if values.iter().all(|v| v == &Some(*first)) => (*first).clone(),
+                _ => MIXED.to_string(),
+            };
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// The namespace the mirror's own annotations live in; a spec may not set it.
+const RESERVED_PREFIX: &str = "sh.ocx.mirror.";
+
 /// Reject annotation keys that cannot survive the `KEY=VALUE` wire form: an
 /// empty key is rejected by `ocx package push`, and a key containing `=` would
 /// be re-split at the wrong place and publish a different key than configured.
@@ -120,6 +153,10 @@ pub fn validate(configured: &BTreeMap<String, String>, errors: &mut Vec<String>)
             errors.push("annotations: key must not be empty".to_string());
         } else if key.contains('=') {
             errors.push(format!("annotations: key '{key}' must not contain '='"));
+        } else if key.starts_with(RESERVED_PREFIX) {
+            errors.push(format!(
+                "annotations: key '{key}' is in the reserved '{RESERVED_PREFIX}' namespace, which the mirror writes itself"
+            ));
         }
     }
 }
@@ -134,6 +171,42 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    fn leg(rustc: &str) -> BTreeMap<String, String> {
+        configured(&[("sh.ocx.mirror.rev", "1.0+abc"), ("sh.ocx.mirror.cargo.rustc", rustc)])
+    }
+
+    #[test]
+    fn uniform_legs_keep_their_value() {
+        let overlay = provenance_overlay(&[leg("rustc 1.80"), leg("rustc 1.80")], None);
+        assert_eq!(overlay["sh.ocx.mirror.cargo.rustc"], "rustc 1.80");
+        assert_eq!(overlay["sh.ocx.mirror.rev"], "1.0+abc");
+    }
+
+    #[test]
+    fn legs_with_different_rustc_are_mixed_and_only_that_key() {
+        let overlay = provenance_overlay(&[leg("rustc 1.80"), leg("rustc 1.81")], None);
+        assert_eq!(overlay["sh.ocx.mirror.cargo.rustc"], MIXED);
+        assert_eq!(overlay["sh.ocx.mirror.rev"], "1.0+abc");
+    }
+
+    #[test]
+    fn a_retained_index_that_agrees_keeps_the_value() {
+        let existing = leg("rustc 1.80");
+        let overlay = provenance_overlay(&[leg("rustc 1.80")], Some(&existing));
+        assert_eq!(overlay["sh.ocx.mirror.cargo.rustc"], "rustc 1.80");
+    }
+
+    #[test]
+    fn a_retained_index_that_disagrees_or_lacks_the_key_is_mixed() {
+        let older = leg("rustc 1.70");
+        let overlay = provenance_overlay(&[leg("rustc 1.80")], Some(&older));
+        assert_eq!(overlay["sh.ocx.mirror.cargo.rustc"], MIXED);
+        let bare = configured(&[("sh.ocx.mirror.rev", "1.0+abc")]);
+        let overlay = provenance_overlay(&[leg("rustc 1.80")], Some(&bare));
+        assert_eq!(overlay["sh.ocx.mirror.cargo.rustc"], MIXED);
+        assert_eq!(overlay["sh.ocx.mirror.rev"], "1.0+abc");
     }
 
     /// Inside CI the provider is named, never left to `ocx`'s autodetect: the

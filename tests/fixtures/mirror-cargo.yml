@@ -1,0 +1,27 @@
+# Mirror spec: a cargo source built per platform on each platform's own runner.
+name: ripgrep
+target:
+  registry: ocx.sh
+  repository: ripgrep
+
+source:
+  type: cargo
+  crate: ripgrep
+
+cargo:
+  bins: [rg]
+
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: rg --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-latest
+  darwin/arm64:
+    runner: macos-latest
+  windows/amd64:
+    runner: windows-latest

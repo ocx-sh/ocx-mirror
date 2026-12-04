@@ -38,6 +38,8 @@ fn prepare_produces_bundle_for_each_declared_platform() {
             version: "3.29.0".to_string(),
             work_dir: Some(work_dir.path().to_path_buf()),
             plan: None,
+            platform: Vec::new(),
+            bundles_dir: None,
         })
     }));
 
@@ -71,6 +73,8 @@ fn prepare_produces_manifest_json() {
             version: "3.29.0".to_string(),
             work_dir: Some(work_dir.path().to_path_buf()),
             plan: None,
+            platform: Vec::new(),
+            bundles_dir: None,
         })
     }));
 
@@ -102,6 +106,8 @@ fn prepare_is_idempotent_on_rerun() {
             version: "3.29.0".to_string(),
             work_dir: Some(work_dir.path().to_path_buf()),
             plan: None,
+            platform: Vec::new(),
+            bundles_dir: None,
         })
     }));
 
@@ -113,6 +119,8 @@ fn prepare_is_idempotent_on_rerun() {
                 version: "3.29.0".to_string(),
                 work_dir: Some(work_dir.path().to_path_buf()),
                 plan: None,
+                platform: Vec::new(),
+                bundles_dir: None,
             })
         }));
         assert!(result2.is_err(), "Second run must also panic with unimplemented");
@@ -126,6 +134,8 @@ fn prepare_is_idempotent_on_rerun() {
                 version: "3.29.0".to_string(),
                 work_dir: Some(work_dir.path().to_path_buf()),
                 plan: None,
+                platform: Vec::new(),
+                bundles_dir: None,
             })
         }));
         assert!(matches!(result2, Ok(Ok(()))), "Second run (idempotent) must succeed");
@@ -148,6 +158,8 @@ fn prepare_exits_65_on_checksum_mismatch() {
             version: "99.99.99-bad-checksum".to_string(),
             work_dir: Some(work_dir.path().to_path_buf()),
             plan: None,
+            platform: Vec::new(),
+            bundles_dir: None,
         })
     }));
 
@@ -181,6 +193,8 @@ fn prepare_exits_69_on_source_unreachable() {
             version: "3.29.0".to_string(),
             work_dir: Some(work_dir.path().to_path_buf()),
             plan: None,
+            platform: Vec::new(),
+            bundles_dir: None,
         })
     }));
 
@@ -237,6 +251,8 @@ fn prepare_default_work_dir_uses_none() {
         version: "3.29.0".to_string(),
         work_dir: None, // uses default ./.ocx-mirror
         plan: None,
+        platform: Vec::new(),
+        bundles_dir: None,
     };
 
     // Struct construction must succeed (no panic)

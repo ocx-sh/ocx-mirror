@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use ocx_oci::Platform;
 use url::Url;
 
+use crate::build::BuildStep;
 use ocx_mirror_source::url_index::SbomRef;
 use ocx_mirror_spec::{AssetType, BinScanMode, MetadataConfig, SbomConfig, Target, VerifyConfig};
 
@@ -76,4 +77,7 @@ pub struct MirrorTask {
     pub variant: Option<VariantContext>,
     /// The spec's `sbom:` block; `None` for a spec without one.
     pub sbom: Option<SbomTask>,
+    /// The spec's build step for this task; `None` for a spec that downloads
+    /// an upstream asset.
+    pub build: Option<BuildStep>,
 }

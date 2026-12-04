@@ -1,0 +1,12 @@
+name: cargo-nextest
+target: { registry: ocx.sh, repository: cargo-nextest }
+source: { type: cargo, crate: cargo-nextest }
+cargo:
+  channel: "1.89.0"
+  bins: [cargo-nextest]
+platforms:
+  linux/amd64:  { runner: ubuntu-24.04 }
+  darwin/arm64: { runner: macos-15 }
+tests: [{ name: version, command: cargo-nextest --version }]
+sbom: {}
+sign: { keyless: {} }

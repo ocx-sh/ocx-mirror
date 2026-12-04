@@ -48,6 +48,7 @@ pub fn run_push_cmd(
         write_summary: summary_path,
         sbom_dir: None,
         plan: None,
+        plan_sha256: None,
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async { cmd.execute(&printer).await })

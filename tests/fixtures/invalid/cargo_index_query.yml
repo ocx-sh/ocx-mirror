@@ -1,0 +1,15 @@
+# expect: source.index
+# expect: query
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+  index: https://index.example.com/?x=1
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

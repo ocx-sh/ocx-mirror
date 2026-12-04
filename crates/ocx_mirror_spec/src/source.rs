@@ -32,6 +32,19 @@ pub enum Source {
         url_rewrite: Option<UrlRewrite>,
     },
     UrlIndex(UrlIndexSource),
+    /// A crate from a cargo sparse index, built by the mirror
+    /// (`adr_cargo_source_kind.md` C1). Grammars and refusals are validated later.
+    Cargo {
+        /// Crate name; defaults to the mirror's `name`.
+        #[serde(default, rename = "crate")]
+        crate_name: Option<String>,
+        /// Sparse index base; defaults to crates.io.
+        #[serde(default)]
+        index: Option<String>,
+        /// Download-host substitution for the `.crate` only.
+        #[serde(default)]
+        url_rewrite: Option<UrlRewrite>,
+    },
     /// A PEP 751 `pylock.toml` committed alongside the mirror spec.
     ///
     /// Unlike `GithubRelease`/`UrlIndex` (many upstream versions discovered
@@ -294,6 +307,17 @@ impl Source {
         self.env_type_name().is_some()
     }
 
+    /// The `source.type` discriminant string of this source, as a spec spells it.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Source::GithubRelease { .. } => "github_release",
+            Source::UrlIndex(_) => "url_index",
+            Source::Pylock { .. } => "pylock",
+            Source::Pypi { .. } => "pypi",
+            Source::Cargo { .. } => "cargo",
+        }
+    }
+
     /// The `source.type` discriminant string (`"pylock"`/`"pypi"`) for an env
     /// source, `None` for any other source. Used to name the concrete source
     /// type in validation errors that reject a field for env sources (e.g.
@@ -312,7 +336,8 @@ impl Source {
         match self {
             Source::GithubRelease { url_rewrite, .. }
             | Source::Pylock { url_rewrite, .. }
-            | Source::Pypi { url_rewrite, .. } => url_rewrite.as_ref(),
+            | Source::Pypi { url_rewrite, .. }
+            | Source::Cargo { url_rewrite, .. } => url_rewrite.as_ref(),
             Source::UrlIndex(source) => source.url_rewrite.as_ref(),
         }
     }
@@ -416,6 +441,9 @@ impl Source {
                 }
             }
             Source::UrlIndex(_) => {}
+            // Crate name and index are checked by `MirrorSpec::validate`, which
+            // also knows the `name` the crate defaults to.
+            Source::Cargo { .. } => {}
             Source::Pylock { path, .. } => {
                 if path.trim().is_empty() {
                     errors.push("source.path must not be empty".to_string());

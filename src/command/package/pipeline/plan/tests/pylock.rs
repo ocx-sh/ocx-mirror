@@ -520,3 +520,25 @@ fn wheel_target_constraints_plain_key_with_musllinux_filter_selects_musl_tag_set
         Some(vec!["musllinux".to_string(), "any".to_string()])
     );
 }
+
+/// An env plan carries the full wheel keys as asset platforms and their base on
+/// the entry, neither of which is a `platforms:` key of the spec; the consumer
+/// read check must still accept what the producer wrote.
+#[test]
+fn a_dual_libc_env_plan_passes_the_consumer_read_check() {
+    let spec = dual_libc_spec();
+    let lock = ocx_python::parse_pylock(DUAL_LIBC_LOCK).unwrap();
+    let entries = build_env_plan_entries(&spec, &lock, "1.0.0", &[], &VersionPlatformMap::default(), &None).unwrap();
+    let plan = PlanReport {
+        schema_version: PLAN_SCHEMA_VERSION,
+        has_new: true,
+        has_drift: false,
+        versions: entries,
+        target: "ocx.sh/pycowsay".to_string(),
+        ocx_mirror_rev: None,
+        legs: build_legs(&spec),
+        versions_resolved: Default::default(),
+    };
+
+    check_plan_for_consumer(&plan, &spec).unwrap();
+}

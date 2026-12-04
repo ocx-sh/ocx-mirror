@@ -59,6 +59,11 @@ genrule(
     ) + [
         "//:CHANGELOG.md",
         "//:mkdocs.yml",
+        # Embedded by non-github-ci.md's `--8<--`; `//test` must export it.
+        "//test:fixtures/reference-pipeline.sh",
+        # Embedded by build-from-source.md's `--8<--`; the root package must export them.
+        "//:tests/fixtures/docs-build-from-source-cargo.yml",
+        "//:tests/fixtures/docs-build-from-source-zstd.yml",
     ],
     outs = ["site.tar"],
     # PYTHONHASHSEED must be fixed before the interpreter starts; everything

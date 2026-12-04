@@ -17,9 +17,10 @@ use super::*;
 /// the dispatch in [`build_plan_report`]).
 pub fn env_plan_report(
     spec: &MirrorSpec,
-    versions: Vec<PlanVersionEntry>,
+    mut versions: Vec<PlanVersionEntry>,
     bounds: &spec::ResolvedBounds,
 ) -> PlanReport {
+    stamp_entry_facts(spec, &mut versions);
     PlanReport {
         schema_version: PLAN_SCHEMA_VERSION,
         has_new: !versions.is_empty(),
@@ -201,6 +202,7 @@ pub fn build_env_plan_entries(
         variant: None,
         assets,
         pylock: None,
+        ..Default::default()
     }])
 }
 

@@ -20,3 +20,7 @@ wheels:
 platforms:
   linux/amd64:
     runner: ubuntu-latest
+
+tests:
+  - name: smoke
+    command: "true"

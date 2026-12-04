@@ -72,6 +72,7 @@ fn build_tasks_from_plan_does_not_query_source() {
             asset_entry("darwin/arm64", "tool-darwin-arm64"),
         ],
         pylock: None,
+        ..Default::default()
     }]);
 
     let tasks = build_tasks_from_plan(&spec, Path::new("."), Path::new("mirror.yml"), &plan, "1.2.3").unwrap();
@@ -111,6 +112,7 @@ fn build_tasks_from_plan_errors_on_plan_without_assets() {
         variant: None,
         assets: vec![],
         pylock: None,
+        ..Default::default()
     }]);
     plan.schema_version = 1;
 
@@ -146,6 +148,7 @@ fn build_tasks_from_plan_names_patch_for_a_metadata_drift_entry() {
         variant: None,
         assets: vec![],
         pylock: None,
+        ..Default::default()
     }]);
     plan.has_new = false;
     plan.has_drift = true;
@@ -179,6 +182,7 @@ fn build_tasks_from_plan_does_not_blame_the_schema_on_a_current_plan() {
         variant: None,
         assets: vec![],
         pylock: None,
+        ..Default::default()
     }]);
 
     match build_tasks_from_plan(&spec, Path::new("."), Path::new("mirror.yml"), &plan, "1.2.3").unwrap_err() {
@@ -204,6 +208,7 @@ fn build_tasks_from_plan_errors_on_unknown_variant() {
         variant: Some("slim".to_string()),
         assets: vec![asset_entry("linux/amd64", "tool-linux-amd64")],
         pylock: None,
+        ..Default::default()
     }]);
 
     let err = build_tasks_from_plan(&spec, Path::new("."), Path::new("mirror.yml"), &plan, "slim-1.2.3").unwrap_err();
@@ -230,6 +235,7 @@ fn build_tasks_from_plan_respects_platform_applicability() {
             asset_entry("windows/arm64", "tool-windows-arm64"),
         ],
         pylock: None,
+        ..Default::default()
     }]);
 
     let tasks = build_tasks_from_plan(&spec, Path::new("."), Path::new("mirror.yml"), &plan, "0.10.0").unwrap();
@@ -253,6 +259,7 @@ fn build_tasks_from_plan_accepts_the_bare_source_version() {
         variant: None,
         assets: vec![asset_entry("linux/amd64", "tool-linux-amd64")],
         pylock: None,
+        ..Default::default()
     }]);
 
     for requested in ["1.2.3", "1.2.3_20260920084410"] {
@@ -279,6 +286,7 @@ fn build_tasks_from_plan_refuses_an_ambiguous_bare_version() {
         variant: variant.map(str::to_string),
         assets: vec![asset_entry("linux/amd64", "tool-linux-amd64")],
         pylock: None,
+        ..Default::default()
     };
     let plan = plan_with(vec![
         entry("1.2.3_20260920084410", None),

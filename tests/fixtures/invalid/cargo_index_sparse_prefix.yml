@@ -1,0 +1,15 @@
+# expect: source.index
+# expect: sparse+
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+  index: sparse+https://index.crates.io
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

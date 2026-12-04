@@ -435,6 +435,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cargo_toml"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f4b26e751e711a5302649417f2da046dce6391b2ea30a4820f37462314f0b9"
+dependencies = [
+ "semver",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3608,8 +3619,10 @@ dependencies = [
  "ocx_python",
  "ocx_util",
  "regex",
+ "reqwest",
  "rustls",
  "schemars 1.2.3",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3692,6 +3705,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustix",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3725,6 +3739,8 @@ name = "ocx_mirror_source"
 version = "0.6.5"
 dependencies = [
  "anyhow",
+ "cargo_toml",
+ "flate2",
  "http",
  "log",
  "octocrab",
@@ -3736,11 +3752,14 @@ dependencies = [
  "regex",
  "reqwest",
  "schemars 1.2.3",
+ "semver",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tower-service",
  "url",
 ]
@@ -3773,6 +3792,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "tokio",
+ "toml",
  "url",
 ]
 

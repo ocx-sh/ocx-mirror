@@ -1253,7 +1253,12 @@ class _Workflow:
                         else:
                             break
                     value = " ".join(folded)
-                return re.sub(r"\s+", " ", value)
+                value = re.sub(r"\s+", " ", value)
+                # `test.if` carries `!cancelled()`, a status function, so the
+                # renderer wraps it in `${{ }}` (adr_cargo_source_kind.md, v1 step 0).
+                if value.startswith("${{") and value.endswith("}}"):
+                    value = value[3:-2].strip()
+                return value
         return None
 
     def scalar(self, job: str, key: str) -> str | None:
@@ -1453,6 +1458,7 @@ def test_the_rendered_guards_evaluate_per_trigger(env: Env) -> None:
     # Dependency inputs the rendered conditions read, set to the "work to do" values.
     deps: dict[str, str | bool] = {
         "always()": True,
+        "cancelled()": False,
         "needs.discover.outputs.has_new": "true",
         "needs.push.outputs.any_new_green": "true",
         "needs.push.outputs.any_red": "true",
@@ -1497,6 +1503,10 @@ def test_generate_ci_with_sbom_renders_the_dispatch_inputs_and_guards_every_job(
             f"{name}: {condition!r}"
         )
         before = condition.removesuffix(_MIRROR_GUARD).removesuffix(" && ")
+        # `test` additionally leads with the status function (same ADR step).
+        if name == "test":
+            assert before.startswith("!cancelled() && "), f"{name}: {condition!r}"
+            before = before.removeprefix("!cancelled() && ")
         if before:
             assert _wraps_whole(before), (
                 f"{name}: the old condition is not parenthesised: {condition!r}"

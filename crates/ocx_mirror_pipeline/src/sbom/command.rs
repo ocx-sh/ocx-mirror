@@ -17,8 +17,6 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use ocx_mirror_error::MirrorError;
@@ -26,6 +24,7 @@ use ocx_mirror_spec::SbomConfig;
 use ocx_oci::Platform;
 use tokio::io::AsyncReadExt;
 
+use crate::build::runner::{self, RunRequest};
 use crate::sbom::SbomFormat;
 use crate::sbom::upstream::{MAX_SBOM_BYTES, validate_document};
 
@@ -176,9 +175,6 @@ pub fn sbom_relative_path(version: &str, platform: &Platform) -> Option<PathBuf>
         .then(|| PathBuf::from(version).join(format!("{}.cdx.json", platform_dir_name(platform))))
 }
 
-/// Bytes of the child's stderr kept for the failure message.
-const STDERR_TAIL_BYTES: usize = 4096;
-
 /// Run `spec.command` once for `context` and return the path of the
 /// validated CycloneDX document it wrote (`context.output`).
 ///
@@ -215,77 +211,15 @@ pub(crate) async fn run_with_parent_env(
         .await
         .map_err(|error| failed(format!("could not prepare the run: {error}")))?;
 
-    let mut command = tokio::process::Command::new(program);
-    command
-        .args(args)
-        .current_dir(&context.content)
-        .env_clear()
-        .envs(command_environment(parent, context))
-        .stdin(Stdio::null())
-        // The report owns stdout; the command's own stdout stays visible on stderr.
-        .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| failed(format!("could not start {program}: {error}")))?;
-    let pid = child.id();
-    let _registered = Registration::new(pid);
-    let mut stderr = child.stderr.take().map(|pipe| tokio::spawn(stderr_tail(pipe)));
-
-    // One deadline covers the exit and the stderr drain: a background process
-    // that outlives the command holds the pipe open, which would otherwise
-    // hang the job. A drain that times out after a clean exit is a timeout
-    // failure, because a leftover process is exactly what the group kill below
-    // exists for and its output cannot be trusted.
-    let deadline = Duration::from_secs(spec.timeout_seconds);
-    let outcome = tokio::time::timeout(deadline, async {
-        let status = child.wait().await;
-        let tail = match stderr.as_mut() {
-            Some(task) => task.await.unwrap_or_default(),
-            None => String::new(),
-        };
-        (status, tail)
+    runner::run(&RunRequest {
+        program,
+        args,
+        current_dir: &context.content,
+        env: command_environment(parent, context),
+        timeout: Duration::from_secs(spec.timeout_seconds),
     })
-    .await;
-    // Every exit ends the group, so nothing the command left behind survives
-    // to touch the output after the check below; "no such process" is ignored.
-    kill_group(pid).await;
-    drop(_registered);
-    let (status, tail) = match outcome {
-        Ok((status, tail)) => (
-            status.map_err(|error| failed(format!("could not wait for the command: {error}")))?,
-            tail,
-        ),
-        Err(_) => {
-            // Best effort: the group kill already took the child, this reaps it.
-            let _ = child.kill().await;
-            if let Some(task) = stderr {
-                task.abort();
-            }
-            return Err(failed(format!("timed out after {} s", spec.timeout_seconds)));
-        }
-    };
-    if !status.success() {
-        let status = status
-            .code()
-            .map_or_else(|| status.to_string(), |code| code.to_string());
-        // One line, so a caller that keeps a message's first line still keeps
-        // the decisive end of the tail.
-        let tail = tail
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        return Err(failed(if tail.is_empty() {
-            format!("exited with status {status}")
-        } else {
-            format!("exited with status {status}; stderr ends: {tail}")
-        }));
-    }
+    .await
+    .map_err(|error| failed(error.to_string()))?;
     let bytes = read_document(&context.staging()).await?;
     publish(&context.output, &bytes)
         .await
@@ -335,103 +269,6 @@ async fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     result
 }
-
-/// The last [`STDERR_TAIL_BYTES`] of the stream, lossily decoded; reads to EOF.
-async fn stderr_tail(mut pipe: tokio::process::ChildStderr) -> String {
-    let mut tail: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while let Ok(read) = pipe.read(&mut chunk).await {
-        if read == 0 {
-            break;
-        }
-        tail.extend_from_slice(&chunk[..read]);
-        if tail.len() > STDERR_TAIL_BYTES {
-            tail.drain(..tail.len() - STDERR_TAIL_BYTES);
-        }
-    }
-    String::from_utf8_lossy(&tail).into_owned()
-}
-
-/// SIGKILL the child's whole process group. The `kill` utility is used
-/// because the crate has no libc binding; `kill_on_drop` and `child.kill()`
-/// still cover the direct child if it is missing.
-async fn kill_group(pid: Option<u32>) {
-    let _ = tokio::task::spawn_blocking(move || kill_group_now(pid)).await;
-}
-
-fn kill_group_now(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--"])
-            .arg(format!("-{pid}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
-}
-
-/// Process groups of the commands running right now.
-static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-/// A command's process group, listed in [`RUNNING`] while the guard lives.
-struct Registration(Option<u32>);
-
-impl Registration {
-    fn new(pid: Option<u32>) -> Self {
-        if let Some(pid) = pid {
-            install_signal_listener();
-            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
-        }
-        Self(pid)
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
-        }
-    }
-}
-
-/// On the first command of the process: one listener task that, on SIGINT or
-/// SIGTERM, kills every command in [`RUNNING`] and exits with the status the
-/// signal's default action would have given (130, 143).
-///
-/// Registering a handler replaces the default action for the rest of the
-/// process, so the task is also what keeps the mirror killable by those
-/// signals once the commands are done. `pipeline sign`'s own SIGINT handling
-/// (`sign_backfill`) never shares a process with this: neither `package sync`
-/// nor `pipeline sbom` runs a signing backfill.
-#[cfg(unix)]
-fn install_signal_listener() {
-    use tokio::signal::unix::{SignalKind, signal};
-    static INSTALLED: OnceLock<()> = OnceLock::new();
-    INSTALLED.get_or_init(|| {
-        let (Ok(mut interrupt), Ok(mut terminate)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
-        else {
-            return;
-        };
-        tokio::spawn(async move {
-            let code = tokio::select! {
-                _ = interrupt.recv() => 130,
-                _ = terminate.recv() => 143,
-            };
-            let running = std::mem::take(&mut *RUNNING.lock().unwrap_or_else(|e| e.into_inner()));
-            for pid in running {
-                kill_group_now(Some(pid));
-            }
-            std::process::exit(code);
-        });
-    });
-}
-
-#[cfg(not(unix))]
-fn install_signal_listener() {}
 
 /// Read the output without following a link, capped while reading, and check
 /// it is CycloneDX 1.5-1.7.

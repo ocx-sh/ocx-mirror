@@ -1,13 +1,15 @@
 ---
 title: OCX Mirror
-description: Mirror upstream tool releases into OCI registries as OCX packages
+description: Mirror upstream tool releases, or packages built from source, into OCI registries as OCX packages
 keywords: [mirror, oci, registry, github-releases, ci, ocx]
 ---
 
 # OCX Mirror
 
 Mirror upstream tool releases — GitHub Releases or URL indexes — into any OCI
-registry as [OCX](https://github.com/ocx-sh/ocx) packages.
+registry as [OCX](https://github.com/ocx-sh/ocx) packages. Where upstream ships
+no binary, build the package from source: a cargo crate, or any project through
+your own build command.
 
 Describe one tool in a YAML spec (where releases come from, which asset belongs
 to which platform, where to publish) and `ocx-mirror` mirrors every matching
@@ -17,7 +19,9 @@ upstream version into your registry. Consumers then install the tool with
 ## Highlights
 
 - **Sources** — GitHub Releases or URL indexes (remote JSON, inline versions,
-  or a generator command).
+  or a generator command), plus cargo registries.
+- **Build from source** — cargo crates and `build.command` recipes build on
+  per-platform CI legs that hold no push credentials; only `push` publishes.
 - **YAML spec** — one `mirror.yml` per tool: source, per-platform asset
   regexes, target registry, version bounds.
 - **Two-phase pipeline** — prepare (download, verify, bundle) runs

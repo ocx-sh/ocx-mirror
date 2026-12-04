@@ -9,6 +9,9 @@ actionlint = "ocx.sh/actionlint/actionlint:1.7.12"
 ocx = "ocx.sh/ocx/cli:0.6.8-canary_20261202133104"  # canary of ocx main at 805dda90; only the newest three canaries are kept, so move this to the next ocx release
 zot = "ocx.sh/project-zot/zot:2.1.21"
 cosign = "ocx.sh/sigstore/cosign:3.1.1"
+# CI activates this table only, so the acceptance lane needs both here: the cargo SBOM tests and the reference pipeline.
+cargo-cyclonedx = "ocx.sh/cyclonedx/cargo-cyclonedx:0.5.9"
+jq = "ocx.sh/jqlang/jq:1.8.2"
 
 # CI installs `default,<role>` per job and ocx rejects an undeclared group, so every role is declared.
 # `ocx exec -g lint -- <tool>` composes only the named group; a pin here equals its pin in [tools].
@@ -24,6 +27,8 @@ lychee = "ocx.sh/lychee/lychee:0.24.2"
 uv = "ocx.sh/astral-sh/uv:0.13.0"
 zot = "ocx.sh/project-zot/zot:2.1.21"
 cosign = "ocx.sh/sigstore/cosign:3.1.1"
+cargo-cyclonedx = "ocx.sh/cyclonedx/cargo-cyclonedx:0.5.9"
+jq = "ocx.sh/jqlang/jq:1.8.2"
 
 [group.build.tools]
 bazelisk = "ocx.sh/bazelbuild/bazelisk:1.29.0"

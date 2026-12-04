@@ -1,0 +1,25 @@
+# expect: platforms.linux/arm64.build.command: required
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+assets:
+  linux/amd64:
+    - "^tool-.*\\.tar\\.gz$"
+  linux/arm64:
+    - "^tool-arm.*\\.tar\\.gz$"
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+    build:
+      command: ["./b.sh"]
+  linux/arm64:
+    runner: ubuntu-24.04-arm
+tests:
+  - name: version
+    command: tool --version

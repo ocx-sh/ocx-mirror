@@ -1,3 +1,6 @@
+<!-- doc_type: tutorial -->
+<!-- doc_tier: everyday -->
+
 # Getting Started
 
 This walkthrough mirrors a real tool — [shfmt][shfmt], a single-binary shell formatter released on [GitHub Releases][github-releases] — into an OCI registry. You will write a `mirror.yml`, validate it, dry-run it, sync it, and finally scaffold a mirror repository with generated CI workflows.
@@ -118,6 +121,8 @@ The workflows are generated files: edit the spec, re-run `ocx-mirror package pip
 
 Finally, configure two repository secrets so the push job can log in to the target registry: `OCX_MIRROR_REGISTRY_USER` and `OCX_MIRROR_REGISTRY_TOKEN`. Without them the pipeline still runs — in test/validation mode with the registry push skipped.
 
+To run the pipeline on another CI system, see [Run the pipeline without GitHub][non-github].
+
 ## Mirroring a whole registry {#registry-mirror}
 
 Everything above mirrors **one tool** — a `mirror.yml` spec describing one upstream source and one destination repository. `ocx-mirror registry sync` is a different job: it copies an upstream OCX index's **whole catalog**, by digest, into a registry you control, and writes a servable index tree pointing at the copy. Point a fleet's `[registries]` config at that tree and every mirrored package resolves and installs without reaching the public internet.
@@ -135,6 +140,7 @@ Full field list and walkthrough — [`registry.yml` reference][ref-registry-yml]
 ## Next steps {#next}
 
 - Pin version windows, exclude broken releases per platform, and wire up Discord reports — [mirror.yml reference][ref-mirror-yml].
+- Mirror a tool that upstream ships no binaries for: [Build from source][build-from-source].
 - All subcommands and flags — [CLI reference][ref-cli].
 - Variables read by the pipeline subcommands — [Environment reference][ref-environment].
 
@@ -144,6 +150,12 @@ Full field list and walkthrough — [`registry.yml` reference][ref-registry-yml]
 [github-actions]: https://docs.github.com/en/actions
 
 <!-- internal -->
+[ref-plan-json]: ./reference/plan-json.md
+[ref-plan-rules]: ./reference/plan-json.md#rendering-rules
+[ref-build-toolchain]: ./reference/mirror-yml.md#build-toolchain
+[corporate-cargo]: ./corporate-cargo.md
+[non-github]: ./non-github-ci.md
+[build-from-source]: ./build-from-source.md
 [ref-mirror-yml]: ./reference/mirror-yml.md
 [ref-registry-yml]: ./reference/registry-yml.md
 [ref-build-timestamp]: ./reference/mirror-yml.md#build-timestamp

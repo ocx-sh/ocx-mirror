@@ -39,7 +39,7 @@ impl Schema {
                 println!("{json}");
             }
             SchemaTarget::Plan => {
-                let json = generate_schema::<PlanReport>("https://ocx.sh/schemas/plan/v4.json");
+                let json = generate_schema::<PlanReport>("https://ocx.sh/schemas/plan/v5.json");
                 println!("{json}");
             }
         }
@@ -47,7 +47,7 @@ impl Schema {
     }
 }
 
-fn generate_schema<T: schemars::JsonSchema>(id: &str) -> String {
+pub(crate) fn generate_schema<T: schemars::JsonSchema>(id: &str) -> String {
     let mut settings = SchemaSettings::draft2020_12();
     settings.meta_schema = Some("https://json-schema.org/draft/2020-12/schema".into());
 

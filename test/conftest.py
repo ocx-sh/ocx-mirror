@@ -1,4 +1,5 @@
 """Shared fixtures and hooks for the mirror acceptance-test suite."""
+
 from __future__ import annotations
 
 import http.server
@@ -35,8 +36,9 @@ from src.helpers import (
     wait_for_sigstore,
 )
 from src import zot
+from src.cargo_index import CargoIndexServer, have_openssl
 from src.mirror_runner import MirrorRunner
-from src.runner import OcxRunner
+from src.runner import OcxRunner, current_platform
 
 SHFMT_FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "mirror-shfmt-minimal"
 
@@ -86,6 +88,13 @@ def pytest_configure(config: pytest.Config) -> None:
         "requires_posix_shell: puts a `#!/bin/sh` stub on PATH for the mirror to spawn; "
         "skipped on Windows, where only .exe files spawn by name",
     )
+    config.addinivalue_line(
+        "markers",
+        "requires_rust_toolchain(*extra_tools): drives real `rustup` + `cargo` (plus the named extra tools, "
+        "e.g. `cargo-cyclonedx`) on the host; linux only, skipped naming the first tool missing. "
+        "Needs network: the tests run `rustup toolchain install`, so an offline lane goes red, not skipped. "
+        "`//test:acceptance` deselects it (bazel_accept.sh)",
+    )
     if not _wants_zot(config):
         return
     try:
@@ -113,6 +122,16 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     )
     skip_windows = pytest.mark.skip(reason="windows: a `#!/bin/sh` stub on PATH cannot be spawned by name")
     for item in items:
+        if (marker := item.get_closest_marker("requires_rust_toolchain")) is not None:
+            if not sys.platform.startswith("linux"):
+                item.add_marker(pytest.mark.skip(reason=f"{sys.platform}: the cargo module runs on linux only"))
+            elif missing := next(
+                (t for t in ("rustup", "cargo", *marker.args) if shutil.which(t) is None),
+                None,
+            ):
+                item.add_marker(
+                    pytest.mark.skip(reason=f"`{missing}` is not on PATH (the tests also need network for rustup)")
+                )
         if release and item.get_closest_marker("requires_testing_build"):
             item.add_marker(skip_release)
         if sys.platform == "win32" and item.get_closest_marker("requires_posix_shell"):
@@ -153,10 +172,30 @@ def _zot_address(instance: str) -> str:
     if os.environ.get("OCX_TESTS_NO_REGISTRY") == "1":
         pytest.skip(f"OCX_TESTS_NO_REGISTRY=1: {instance} registry not started")
     port = os.environ.get(f"OCX_TEST_{instance.upper()}_PORT")
-    assert port, (
-        f"no zot `{instance}` port in the environment: test/conftest.py::pytest_configure did not start one"
-    )
+    assert port, f"no zot `{instance}` port in the environment: test/conftest.py::pytest_configure did not start one"
     return f"localhost:{port}"
+
+
+@pytest.fixture(scope="session")
+def rust_toolchain_current(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Bring the `stable` toolchain and the host target current once, serialized across xdist workers.
+
+    Every cargo `prepare` runs `rustup toolchain install stable ...`; rustup does not serialize
+    installs, so several workers updating one stale `RUSTUP_HOME` at once die on "detected
+    conflict". The first worker through the lock updates it, the rest find a no-op.
+    """
+    import fcntl  # POSIX only: the cargo module runs on linux alone
+
+    triple = {"amd64": "x86_64", "arm64": "aarch64"}[current_platform().split("/")[1]] + "-unknown-linux-gnu"
+    lock = tmp_path_factory.getbasetemp().parent / "rustup-install.lock"  # shared by every worker
+    with open(lock, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        result = subprocess.run(
+            ["rustup", "toolchain", "install", "stable", "--profile", "minimal", "--target", triple, "--no-self-update"],
+            capture_output=True,
+            text=True,
+        )
+    assert result.returncode == 0, f"rustup toolchain install failed:\n{result.stderr}"
 
 
 @pytest.fixture(scope="session")
@@ -291,7 +330,11 @@ def sigstore_stack(tmp_path_factory: pytest.TempPathFactory) -> SigstoreStack:
     token_path = mint_identity_token(work / "identity-token")
     base = sigstore_base_urls()
     spec_path = render_signing_fixture(
-        work / "spec", sigstore_trusted_root(compose_file), token_path, base["fulcio"], base["rekor"]
+        work / "spec",
+        sigstore_trusted_root(compose_file),
+        token_path,
+        base["fulcio"],
+        base["rekor"],
     )
     return SigstoreStack(
         compose_file=compose_file,
@@ -498,3 +541,55 @@ def ocx_home(tmp_path: Path) -> Path:
 @pytest.fixture()
 def ocx(ocx_binary: Path, ocx_home: Path, registry: str) -> OcxRunner:
     return OcxRunner(ocx_binary, ocx_home, registry)
+
+
+@pytest.fixture()
+def cargo_index(tmp_path: Path):
+    """A local HTTPS sparse cargo index serving the `fixtures/cargo/` crates.
+
+    ``.index_url`` (spec ``source.index``), ``.ca``, ``.requests`` (every
+    request, ``"GET /path"``), ``.crate(name, version)``, and
+    ``.cargo_home(dir)`` which writes the source-replacement ``config.toml``
+    and returns the env (``CARGO_HOME``, ``CARGO_HTTP_CAINFO``,
+    ``OCX_EXTRA_CA_CERTS``) to ``runner.env.update(...)``.
+    """
+    if not have_openssl():
+        pytest.skip("`openssl` is not on PATH: the cargo index needs a throwaway CA")
+    server = CargoIndexServer(tmp_path / "cargo-index")
+    yield server
+    server.close()
+
+
+@pytest.fixture()
+def build_command_source(asset_server):
+    """Factory: a source tarball for a `build.command` recipe, served by ``asset_server``.
+
+    ``build_command_source(sbom="none"|"cyclonedx"|"other")`` returns
+    ``(url, sha256)`` of ``fixture-src-<sbom>.tar.gz``. Its ``recipe.sh`` installs
+    ``bin/fixture-hello`` into ``$OCX_MIRROR_BUILD_OUTPUT`` and, for the
+    cyclonedx / other variants, writes that document kind to
+    ``$OCX_MIRROR_BUILD_SBOM`` (the variant is a file in the tree, not an env var).
+    """
+    import gzip
+    import hashlib
+    import io
+    import tarfile
+
+    src = Path(__file__).resolve().parent / "fixtures" / "build-command" / "src"
+
+    def build(sbom: str = "none") -> tuple[str, str]:
+        files = {p.name: p.read_bytes() for p in src.iterdir()}
+        files["sbom-mode"] = sbom.encode()
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for name, data in sorted(files.items()):
+                info = tarfile.TarInfo(f"fixture-src/{name}")
+                info.size, info.mtime = len(data), 0
+                info.mode = 0o755 if name in ("recipe.sh", "hello") else 0o644
+                tar.addfile(info, io.BytesIO(data))
+        blob = gzip.compress(raw.getvalue(), mtime=0)
+        name = f"fixture-src-{sbom}.tar.gz"
+        (asset_server.dir / name).write_bytes(blob)
+        return asset_server.url(name), hashlib.sha256(blob).hexdigest()
+
+    return build

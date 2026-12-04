@@ -48,6 +48,8 @@ sh_test(
         "//:renovate.json",
         "//:src/command/package/pipeline/generate/ci/matrix.rs",
         "//:tests/fixtures/wheels/console_pkg-1.0.0-py3-none-any.whl",
+        "//:tests/fixtures/docs-build-from-source-cargo.yml",
+        "//:tests/fixtures/docs-build-from-source-zstd.yml",
         # The Sigstore stack the runner brings up, the golden cosign keys
         # test_signing.py reads, and the fake forge test_ocx_spawn_sites.py
         # loads, all from the pinned submodule.
@@ -114,4 +116,11 @@ sh_test(
         "exclusive",
         "no-sandbox",
     ],
+)
+
+# `docs/non-github-ci.md` embeds this script verbatim (`--8<--`), and the
+# hermetic `//docs:site` build only sees files declared as its inputs.
+exports_files(
+    ["fixtures/reference-pipeline.sh"],
+    visibility = ["//docs:__pkg__"],
 )

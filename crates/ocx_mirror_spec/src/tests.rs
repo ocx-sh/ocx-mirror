@@ -17,6 +17,12 @@ mod support;
 mod announce;
 #[path = "tests/applicability.rs"]
 mod applicability;
+#[path = "tests/build_config.rs"]
+mod build_config;
+#[path = "tests/build_validate.rs"]
+mod build_validate;
+#[path = "tests/cargo_validate.rs"]
+mod cargo_validate;
 #[path = "tests/env_sources.rs"]
 mod env_sources;
 #[path = "tests/extends.rs"]

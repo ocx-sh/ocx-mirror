@@ -1,0 +1,23 @@
+name: zstd
+target: { registry: ocx.sh, repository: zstd }
+source: { type: github_release, owner: facebook, repo: zstd }
+assets:
+  linux/amd64:   &src ['^zstd-[0-9.]+\.tar\.gz$']   # the tarball, not .sha256, .sig or .tar.zst
+  linux/arm64:   *src
+  darwin/arm64:  *src
+  windows/amd64: *src
+asset_type: { type: archive, strip_components: 1 }
+build:
+  command: [uv, run, recipes/zstd.py]               # argv, no shell
+  runner: ubuntu-24.04                              # every platform builds on one Linux host
+  toolchain: { project: ocx.toml, groups: [build] }
+  timeout_seconds: 1800
+platforms:                                          # `runner` is the native test host
+  linux/amd64:   { runner: ubuntu-24.04 }
+  linux/arm64:   { runner: ubuntu-24.04-arm }
+  darwin/arm64:  { runner: macos-15 }
+  windows/amd64: { runner: windows-2025 }
+metadata: { default: metadata/zstd.json }
+tests: [{ name: version, command: zstd --version }]
+sbom: {}                                            # see step 4
+sign: { keyless: {} }                               # sbom needs a signer

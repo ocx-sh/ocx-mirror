@@ -1,0 +1,47 @@
+# Mirror spec: a command build (the zstd recipe of the build-legs ADR, BC1) with a build toolchain.
+name: zstd
+target:
+  registry: ocx.sh
+  repository: zstd
+
+source:
+  type: github_release
+  owner: facebook
+  repo: zstd
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+
+assets:
+  linux/amd64: &src ['^zstd-[0-9.]+\.tar\.gz$']
+  linux/arm64: *src
+  darwin/arm64: *src
+  windows/amd64: *src
+  windows/arm64: *src
+
+asset_type:
+  type: archive
+  strip_components: 1
+
+build:
+  command: [uv, run, recipes/zstd.py]
+  runner: ubuntu-24.04
+  toolchain: { project: ocx.toml, groups: [build] }
+  timeout_seconds: 1800
+
+cascade: true
+build_timestamp: none
+
+tests:
+  - name: version
+    command: zstd --version
+
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+  linux/arm64:
+    runner: ubuntu-24.04-arm
+  darwin/arm64:
+    runner: macos-15
+  windows/amd64:
+    runner: windows-2025
+  windows/arm64:
+    runner: windows-11-arm

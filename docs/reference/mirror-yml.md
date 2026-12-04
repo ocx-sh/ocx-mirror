@@ -12,13 +12,15 @@ Booleans are `true` or `false` (YAML 1.2). `yes`, `no`, `on`, `off`, `"true"` an
 |-----|------|----------|---------|
 | `name` | string | Yes | Tool name, used in log output and notify messages |
 | `target` | object | Yes | OCI registry and repository to push to |
-| [`source`](#source) | object | Yes | Upstream release source: [GitHub Releases][github-releases], URL index, a committed [PEP 751 `pylock.toml`](#pylock), or an [index-discovered PyPI package](#pypi-source) |
+| [`source`](#source) | object | Yes | Upstream release source: [GitHub Releases][github-releases], URL index, a committed [PEP 751 `pylock.toml`](#pylock), an [index-discovered PyPI package](#pypi-source), or a [crate built from source](#cargo-source) |
 | `assets` | object | Yes* | Platform → regex list mapping for selecting upstream release archives. *Mutually exclusive with `variants` — exactly one of the two required for `github_release`/`url_index` sources. Not used by `source.type: pylock`/`pypi` (see `wheels`). |
 | `variants` | array | No* | Alternate asset sets for the same tool (per-variant `assets`/`metadata`/`asset_type`), each producing its own version-tag prefix. *Mutually exclusive with `assets` — exactly one of the two required for `github_release`/`url_index` sources; rejected for env sources (`pylock`/`pypi`). See [`variants`](#variants). |
 | `metadata` | object | No | Path(s) to the package metadata JSON, with optional per-platform overrides. See [`metadata`](#metadata). |
 | `bin_scan` | string | No | `off` (default), `auto`, or `verify` — derive the published `binaries` claim from the extracted bundle. See [`bin_scan`](#bin-scan). |
 | `libc_lint` | boolean | No | Check a Linux build's declared `os.features` against the libc its binaries link against (`true` by default). See [`libc_lint`](#libc-lint). |
 | `asset_type` | object | No | How a downloaded asset becomes package content: `archive` (default, extracted) or `binary` (placed under a name), uniformly or per platform. See [`asset_type`](#asset-type). Not used by `source.type: pylock`/`pypi`. |
+| [`build`](#build) | object | No | How the mirror builds the package from source: `command`, `runner`, `toolchain`, `timeout_seconds`. Applies to a command build and a cargo build. See [`build`](#build). |
+| [`cargo`](#cargo) | object | No | Cargo build parameters: `channel` or `toolchain_file`, `features`, `no_default_features`, `bins`. Only with `source.type: cargo`. See [`cargo`](#cargo). |
 | `python` | object | No* | Interpreter version/ABI + `interpreter_package`, plus optional [`lock`](#python-lock) and [`entrypoints`](#entrypoints) config. **Required** for `source.type: pylock` or `pypi`. See [Python apps](#pylock). |
 | `wheels` | object | No* | Per-platform wheel selection for env sources. **Required** for `source.type: pylock`/`pypi`; keys may carry `+libc.glibc`/`+libc.musl` (published as OCI `os.features`). See [`wheels`](#wheels). |
 | `wheel_scope` | string | No | Repo-naming scope prefix for [shared wheel layers](#shared-wheel-layers) (`source.type: pylock`/`pypi`). Default `pip-packages`. |
@@ -28,7 +30,7 @@ Booleans are `true` or `false` (YAML 1.2). `yes`, `no`, `on`, `off`, `"true"` an
 | [`verify`](#verify) | object | No | Checksum verification options. See [`verify`](#verify). |
 | `concurrency` | object | No | Parallel download limits, source rate limiting, push retry policy. See [`concurrency`](#concurrency). |
 | `tests` | array | No* | Commands to run against each installed bundle. Required when `pipeline generate ci` is used. |
-| `platforms` | object | No* | GHA runner and container matrix. Required when `pipeline generate ci` is used. |
+| `platforms` | object | No* | GHA runner and container matrix, plus per-platform [`build`](#platform-build) overrides. Required when `pipeline generate ci` is used, and for every build. |
 | `ocx_mirror` | object | No | Provenance of the ocx-mirror behind a plan. Pins nothing. |
 | `sign` | object | No | Publish-side package signing: keyless Sigstore or a signing key — exactly one mode tag is required. See [`sign`](#sign). |
 | `sbom` | object | No | Opt-in SBOM production: upstream, command-generated or minimal SBOMs attested with the `sign:` signer. Requires `sign:`. See [`sbom`](#sbom) |
@@ -70,7 +72,7 @@ Declaring any permission sets every unnamed scope to `none`, so the generated bl
 
 ## `source` {#source}
 
-Where upstream versions and their download URLs come from. `source.type` picks one of four discovery models; every other key under `source:` belongs to exactly one of them, and an unrecognised key is a hard parse failure rather than a silent no-op.
+Where upstream versions and their download URLs come from. `source.type` picks one of five discovery models. Every other key under `source:` belongs to exactly one of them. An unrecognised key is a hard parse failure, not a silent no-op.
 
 | `type` | Discovery | Asset selection |
 |--------|-----------|-----------------|
@@ -78,6 +80,7 @@ Where upstream versions and their download URLs come from. `source.type` picks o
 | `url_index` | A JSON index document — fetched, inline, or generated | [`assets`](#assets) regexes over the index's asset names |
 | `pylock` | A committed [PEP 751](https://peps.python.org/pep-0751/) `pylock.toml` | [`wheels`](#wheels) — see [Python apps](#pylock) |
 | `pypi` | A Simple Repository API index | [`wheels`](#wheels) — see [`source.type: pypi`](#pypi-source) |
+| `cargo` | A crates.io-style sparse index | None: the mirror builds the crate. See [`source.type: cargo`](#cargo-source) |
 
 ### `source.type: github_release` {#github-release-source}
 
@@ -194,6 +197,26 @@ Supported on `github_release` and `url_index`. On `pylock`/`pypi` it is **refuse
 [`extends:`](#inheritance) is a shallow top-level merge, so a shared base cannot contribute `source.url_rewrite` alone — a child spec that declares `source:` replaces the whole block. That is what [`OCX_MIRROR_URL_REWRITE`][env-url-rewrite] is for: it overrides this block entirely from the environment, keeping one spec byte-identical between a public repository and an internal fork.
 
 TLS note: since v0.7.0 the GitHub Releases *listing* client is built through the mirror's own HTTP factory like every other leg, so [`OCX_EXTRA_CA_CERTS`][env-extra-ca-certs] and the proxy variables reach it too — the API-here / downloads-there split no longer implies a trust-root split. On an older binary the listing leg honoured neither; see [`OCX_EXTRA_CA_CERTS`][env-extra-ca-certs] for the workaround.
+
+### `source.type: cargo` {#cargo-source}
+
+Discovers the versions of a crate from a sparse registry index and builds each one with `cargo install`. The mirror publishes the compiled binaries, never the `.crate` file.
+
+```yaml
+source:
+  type: cargo
+  crate: cargo-nextest              # optional, default: name
+  index: https://index.crates.io    # optional, the default
+  url_rewrite: { from: "https://static.crates.io/", to: "https://mirror.example.com/crates/" }
+```
+
+| Key | Required | Rule (a violation exits 65) |
+|-----|----------|------|
+| `crate` | No | Defaults to `name`. Matches `^[A-Za-z][A-Za-z0-9_-]{0,63}$` and is not a Windows device name (`con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`, case-insensitive). |
+| `index` | No | An `https` URL with no userinfo, query or fragment. A `sparse+` prefix and a git index are refused. Credentials come from `OCX_AUTH_<slug>_*`, never from the URL. |
+| `url_rewrite` | No | The [existing shape](#url-rewrite). It rewrites the `.crate` download host only. |
+
+A yanked version is never listed. Every index line is parsed fail-closed: a line that does not parse, a duplicate version or a malformed checksum fails the listing. The index checksum of each `.crate` is always required, so `verify:` is refused.
 
 ## `assets` {#assets}
 
@@ -645,6 +668,217 @@ Patterns match files only, so a directory is written `bin/*`, not `bin` or `bin/
 - An unknown key on an `archive` or `binary` entry, such as a misspelt `excludes:`, is rejected in every position (exit 65).
 - The `type:` value is checked in every position, `default:` and each `platforms:` entry included.
 
+## `build` {#build}
+
+Builds the package from source instead of repackaging an upstream binary. A build adds keys for the build step only. Every other key keeps its meaning: see [Shared configuration](#build-shared).
+
+Two kinds of build exist. A [command build](#build-command-env) runs an operator script over a fetched source archive. A cargo build compiles a crate, and its parameters live in [`cargo`](#cargo). The build runs on its own leg per platform, and the test leg runs on `platforms.<p>.runner` as before.
+
+```yaml
+name: zstd
+target: { registry: ocx.sh, repository: zstd }
+source: { type: github_release, owner: facebook, repo: zstd }
+assets:                                             # one regex under every key: the source tarball
+  linux/amd64:   &src ['^zstd-[0-9.]+\.tar\.gz$']
+  linux/arm64:   *src
+  darwin/arm64:  *src
+  windows/amd64: *src
+asset_type: { type: archive, strip_components: 1 }  # trims the source, not the package
+build:
+  command: [uv, run, recipes/zstd.py]               # argv, no shell; one script for every platform
+  runner: ubuntu-24.04                              # every platform builds on one Linux host
+  toolchain: { project: ocx.toml, groups: [build] } # tools the build needs, from an ocx project
+  timeout_seconds: 1800
+platforms:                                          # `runner` is the native test host
+  linux/amd64:   { runner: ubuntu-24.04 }
+  linux/arm64:   { runner: ubuntu-24.04-arm }
+  darwin/arm64:  { runner: macos-15 }
+  windows/amd64: { runner: windows-2025 }
+metadata: { default: metadata/zstd.json }
+tests: [{ name: version, command: zstd --version }]
+```
+
+### Fields {#build-fields}
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `command` | array of strings | Command build only | The argv of the build script. Non-empty, with a non-empty first element. No shell is involved. Refused with `source.type: cargo`. |
+| `runner` | string or array of strings | No | The build host, as a [label set](#platform-runner). Resolved per platform: see [Build host](#build-host). |
+| `toolchain` | object | No | `{project, groups}`: the ocx project and groups the build leg activates. Same type and rules as [`platforms.<p>.toolchain`](#platform-toolchain). |
+| `timeout_seconds` | integer | No | The bound on one build child. `60` to `21600`, default `3600`. |
+
+`cargo.timeout_seconds` does not exist: `build.timeout_seconds` covers both kinds. An unknown key under `build:` is a parse error (exit 65).
+
+**Validation (each violation exits 65):**
+
+- `build` is allowed with `source.type` `github_release`, `url_index` or `cargo`. It is refused for `pylock` and `pypi`.
+- With a build, `platforms` is required, and the effective `tests` list of every platform is non-empty.
+- `variants` and `sbom.assets` are refused with a build.
+- A command build needs `asset_type` of `archive` on every platform.
+- In a command build every platform key needs an effective command: `platforms.<p>.build.command`, else the top-level `build.command`.
+
+### Which kind a spec is {#build-kind}
+
+The kind follows from keys that already exist. There is no `build.kind` key.
+
+| Spec | Kind |
+|------|------|
+| `source.type: cargo` | Cargo build. `build.command` is refused. |
+| `github_release` or `url_index` with a `build.command`, at the top level or under a platform | Command build. |
+| `github_release` or `url_index` with no `build:` block anywhere | No build. The asset is repackaged as before. |
+| `github_release` or `url_index` with a `build:` block but no effective `build.command` | Refused at load (exit 65). A `build:` block with no command on any platform is not a build. |
+| `pylock` or `pypi` with `build:` | Refused. |
+
+### The source of a command build {#build-source}
+
+The source is the asset the plan resolved for the platform. The existing path fetches, verifies and extracts it into a private `source/` directory. `asset_type` therefore describes the fetched **source** archive: `strip_components`, `include` and `exclude` trim the source, not the package.
+
+The same regex under every platform key selects one source archive for all platforms. `github_release` lists uploaded assets only, not the tarballs GitHub generates for a tag. An upstream without a source asset is reached through `url_index`, whose [`generator`](#url-index-source) can print the source URLs.
+
+### The command contract {#build-command-env}
+
+The effective argv is `platforms.<p>.build.command`, else `build.command`. A first element with a path separator resolves against the spec directory. A bare name resolves on `PATH`. The working directory is the spec directory.
+
+The child inherits the process environment minus every credential: `GH_TOKEN`, `GITHUB_TOKEN`, `OCX_AUTH_*`, `COSIGN_*`, `AWS_SECRET_ACCESS_KEY`, `DOCKER_AUTH_CONFIG`, `NETRC`, any name ending `_TOKEN`, `_PASSWORD`, `_PASSWD`, `_SECRET`, `_KEY` or `_CREDENTIALS`, and every variable a `sign:` `env://` reference names. Compiler and linker variables such as `CC`, `AR` and `CFLAGS` reach the script unchanged. The mirror adds:
+
+| Variable | Value |
+|----------|-------|
+| `OCX_MIRROR_BUILD_SOURCE` | Absolute path of the extracted source. Writable and private to the task. |
+| `OCX_MIRROR_BUILD_WORK` | Absolute path of an empty scratch directory. |
+| `OCX_MIRROR_BUILD_OUTPUT` | Absolute path of an empty directory. What the command installs there is the package. |
+| `OCX_MIRROR_BUILD_VERSION` | The upstream version. |
+| `OCX_MIRROR_BUILD_PLATFORM` | The platform key, for example `linux/amd64+libc.musl`. |
+| `OCX_MIRROR_BUILD_PACKAGE` | The target repository. |
+| `OCX_MIRROR_BUILD_SBOM` | Absolute path of a file that does not exist yet. See [SBOM](#build-sbom). |
+
+`OCX_MIRROR_BUILD_PLATFORM` names the **target**, never the host. A script must not assume that its host is its target. The [build host](#build-host) may be another OS or architecture.
+
+The child runs in its own process group, which is killed on timeout. Output is relayed line by line with the prefix `build| `, and control characters are removed. A spawn error, a non-zero exit or a timeout fails the task (exit 1) with the last lines of output. So does an output directory with no regular file.
+
+Python recipes conventionally run through `uv run` with a PEP 723 inline header. The mirror does not enforce this: `build.command` stays a plain argv. `uv run` resolves dependencies from the network on the build leg.
+
+A command build needs `metadata:` like every archive kind, and `bin_scan` behaves as for archive kinds. After the command, the mirror runs the usual window: chmod of declared binaries, `ocx package create` with `bin_scan` and `libc_lint`, and the bundle write. A build never resumes: each run deletes its previous outputs first.
+
+### Build host {#build-host}
+
+The build host is the runner of the build leg. It is resolved per platform `p`, and the first match wins:
+
+1. `platforms.<p>.build.runner`
+2. top-level `build.runner`
+3. `platforms.<p>.runner`
+
+Rung 3 is a default, not a merge: label sets are never combined. A spec that names no build host builds on the test host. The test leg always runs on `platforms.<p>.runner`, because `ocx package test` stands in for a consumer machine.
+
+The mirror passes the target explicitly and performs no host check. It ships no cross toolchain. A cross build works only when `build.toolchain` or the runner image supplies one. The resolved host is published as [`legs.<p>.build.runner`](./plan-json.md#legs-build).
+
+### Toolchain {#build-toolchain}
+
+`build.toolchain` names tools the build needs as an ocx project group, for example a compiler, `cmake` or `zig`. The renderer activates the project and groups for the build leg, beside whatever provides `ocx-mirror` itself. Include the `default` group when it provides `ocx-mirror`.
+
+`build.toolchain` and `platforms.<p>.toolchain` are separate. The first feeds the build leg and the second feeds the native test leg. Build tools on the test `PATH` could mask a missing runtime file, most plainly on Windows, where `PATH` is the DLL search path.
+
+A plan whose build leg carries a toolchain marks the entry `requires: ["toolchain"]`. A renderer that cannot activate a toolchain must fail the render: see [rendering rule 9](./plan-json.md#rendering-rules).
+
+### SBOM {#build-sbom}
+
+With an [`sbom:`](#sbom) block, `sbom.assets` is refused for a build, because an upstream SBOM describes upstream's binary. `sbom.command` runs over the built tree and wins when set. Without it, the build describes itself:
+
+- **Command build.** The script may write a CycloneDX JSON document to `OCX_MIRROR_BUILD_SBOM`, and it is attested as the package's SBOM. Any other file content fails the task. When the script writes nothing, the mirror falls back to the minimal document naming the fetched source, with a warning. That document describes an input, not the built package.
+- **Cargo build.** The build leg runs `cargo cyclonedx` for the build's target and features. `cargo-cyclonedx` on `PATH` is a host requirement: when missing, the leg exits 78.
+
+### Shared configuration {#build-shared}
+
+A build kind adds keys for the build step only. One row per existing top-level key:
+
+| Key | Cargo build | Command build |
+|-----|-------------|---------------|
+| `name`, `target`, `versions`, `skip_prereleases`, `cascade`, `build_timestamp`, `concurrency` | same | same |
+| `source` | `type: cargo` | `github_release` or `url_index`, same |
+| `assets` | refused (the index names the `.crate`) | same; selects the source archive |
+| `asset_type` | refused | same, `archive` only; trims the source |
+| `verify` | refused (the index digest is always required) | same |
+| `metadata` | optional, synthesized when absent | same, required |
+| `bin_scan` | refused, verify mode forced | same |
+| `libc_lint`, `annotations`, `sign`, `notify`, `announce`, `catalog`, `ocx_mirror`, `allow_manual_edits` | same | same |
+| `sbom` | same, without `assets` | same, without `assets` |
+| `tests` | same, non-empty for every platform at load | same, non-empty for every platform at load |
+| `platforms` | required; `runner` is the test host, and the build host when no `build.runner` applies | required, same |
+| `variants`, `python`, `wheels`, `wheel_scope` | refused | refused |
+| **New:** `build` | `runner`, `toolchain`, `timeout_seconds` | `command`, `runner`, `toolchain`, `timeout_seconds` |
+| **New:** `cargo` | `channel` or `toolchain_file`, `features`, `no_default_features`, `bins` | refused |
+| **New:** `platforms.<p>.build` | `runner`, `toolchain` | `command`, `runner`, `toolchain` |
+
+`extends:` and multi-spec files treat `build` and `cargo` like any other top-level key.
+
+## `cargo` {#cargo}
+
+Parameters of a cargo build. Optional with `source.type: cargo`, and refused (exit 65) for every other source type. The build runs `cargo install --locked --offline` for the platform's [Rust target](#cargo-targets) on the build leg.
+
+```yaml
+source: { type: cargo, crate: cargo-nextest }
+cargo:
+  channel: "1.89.0"
+  features: [default-no-update]
+  bins: [cargo-nextest]
+build:
+  toolchain: { project: ocx.toml, groups: [build] }
+platforms:
+  linux/amd64:   { runner: ubuntu-24.04 }
+  darwin/arm64:  { runner: macos-15 }
+  windows/amd64: { runner: windows-2025, shell: pwsh }
+tests: [{ name: version, command: cargo-nextest --version }]
+```
+
+| Field | Type | Default | Rule (a violation exits 65) |
+|-------|------|---------|------|
+| `channel` | string | see below | `stable`, `beta`, `nightly`, `nightly-YYYY-MM-DD`, or a version such as `1.89` or `1.89.0`. A host-qualified toolchain name is refused. Mutually exclusive with `toolchain_file`. |
+| `toolchain_file` | string | none | A path inside the spec directory to a `rust-toolchain.toml`-format file. It must exist, parse as TOML and carry `[toolchain] channel` on the channel grammar. A `[toolchain] path` is refused. Only `channel` is read. |
+| `features` | array of strings | `[]` | Cargo features, each `name` or `dep/feature`. A feature the crate does not declare fails at plan time. |
+| `no_default_features` | boolean | `false` | Builds without the `default` feature. |
+| `bins` | array of strings | every expected bin | A subset of the crate's binaries. Non-empty when present, with no duplicates. |
+
+**Channel resolution.** The channel is resolved at plan time. The first match wins:
+
+1. `cargo.channel`, recorded as origin `spec`.
+2. `cargo.toolchain_file`, origin `toolchain_file`.
+3. A `rust-toolchain.toml` or `rust-toolchain` at the root of the fetched `.crate`, origin `source`.
+4. `stable`, origin `default`.
+
+Only the channel is taken from a toolchain file. `targets`, `components` and `profile` are ignored, because the target comes from the platform key. A source toolchain file that names no channel, names a `path` toolchain or does not parse fails the plan.
+
+**Refused with `source.type: cargo`** (each message names the field and the reason): `assets`, `asset_type`, `variants`, `wheels`, `wheel_scope`, `python`, `verify`, `bin_scan` and `sbom.assets`.
+
+**Plan-time refusals** (exit 65, before any build minute):
+
+- a crate with zero binaries
+- a `cargo.bins` entry outside the expected set
+- a missing `Cargo.lock`
+- a `rust-version` above a version channel
+- a requested feature the index does not list
+
+The mirror reads the `.crate` manifest in-process for these checks.
+
+**Metadata.** `metadata:` is optional. When absent, the mirror synthesizes one interface-visible `PATH` entry `${installPath}/bin` with `binaries` set to the built bin set. The `annotations:` key refuses any name starting `sh.ocx.mirror.` for every kind.
+
+**Host requirements.** The build leg needs `rustup` on `PATH`. A missing `rustup`, or an ancestor `Cargo.toml` or `.cargo/config` above the work directory, exits 78 (`BuildEnvironment`). The mirror installs the resolved channel with the minimal profile and the target. Cargo reads no registry token during the build: only `cargo fetch` sees a read credential.
+
+### Platform keys and Rust targets {#cargo-targets}
+
+Each platform key maps to one Rust target triple. Any other key, or a libc feature on `darwin` or `windows`, fails validation (exit 65). Linux without a libc feature means `gnu`.
+
+| Key | Triple | Test runner (suggested `platforms.<p>.runner`) |
+|-----|--------|------|
+| `linux/amd64`, `linux/amd64+libc.glibc` | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` |
+| `linux/amd64+libc.musl` | `x86_64-unknown-linux-musl` | `ubuntu-24.04` |
+| `linux/arm64`, `linux/arm64+libc.glibc` | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` |
+| `linux/arm64+libc.musl` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` |
+| `darwin/amd64` | `x86_64-apple-darwin` | `macos-15-intel` |
+| `darwin/arm64` | `aarch64-apple-darwin` | `macos-15` |
+| `windows/amd64` | `x86_64-pc-windows-msvc` | `windows-2025` |
+| `windows/arm64` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
+
+The test runner is also the build host unless a [`build.runner`](#build-host) names another. No cargo cross build has been executed end to end yet, so no default cross build host is suggested. Write a Linux key with its libc: `+libc.glibc` or `+libc.musl`. A bare Linux key builds the gnu triple, and with [`libc_lint`](#libc-lint) on, package creation refuses a binary that links glibc under it. For crates with no C dependencies, `+libc.musl` keys give binaries that do not depend on the host glibc. Windows builds link the C runtime statically.
+
 ## `bin_scan` {#bin-scan}
 
 The `binaries` field of a package's metadata names the executables the package puts on the interface surface. Hand-listing it means keeping a list in step with whatever upstream ships in the archive; `bin_scan` derives it from the bundle instead, at mirror time.
@@ -1092,6 +1326,7 @@ platforms:
 | `shell` | string | No | Default shell for native legs. Defaults: `pwsh` on Windows, `bash` elsewhere. |
 | `prefix` | array of strings | No | Command prefix applied before every test invocation. Defaults: `["arch", "-x86_64"]` on `darwin/amd64` with a `macos-*` runner; empty otherwise. |
 | `tests` | array | No | Per-platform test override. When present, replaces the top-level `tests:` array entirely (no partial merge). |
+| `build` | object | No | Per-platform build override: `command`, `runner`, `toolchain`. See [Build overrides](#platform-build). |
 | `min_version` | string | No | Inclusive lower bound: the first upstream version this platform applies to. See [Version applicability](#platform-version-applicability). |
 | `max_version` | string | No | Exclusive upper bound: the first upstream version this platform no longer applies to. |
 | `exclude` | array | No | Individual `(version[, range])` holes within the window. See [Version applicability](#platform-version-applicability). |
@@ -1126,7 +1361,7 @@ missing `runner:` is a parse error — there is no default.
 - `containers[].setup`, when present, must declare at least one command — an empty list is rejected (exit 65: drop the key instead).
 - Every `setup` entry must be non-blank and a single line. Each entry becomes one Dockerfile `RUN`; a blank entry or one containing a newline is rejected (exit 65) rather than emitted as a broken Dockerfile.
 - No `setup` entry may end in a backslash. A trailing `\` is a line continuation that would absorb the following `RUN` as its own arguments — the build exits 0 with that layer never applied — so it is rejected (exit 65).
-- A key other than `runner`, `containers`, `prefix`, `shell`, `toolchain`, `tests`, `min_version`, `max_version`, or `exclude` under `platforms.<p>` — and a key other than `image`, `shell`, `id`, or `setup` under `containers[]` — is rejected at parse time (`deny_unknown_fields`, exit 65), not silently dropped. This is what makes a `setup:` written one level too high, on the platform instead of the container, a loud error.
+- Two key sets are closed. Under `platforms.<p>` only `runner`, `containers`, `prefix`, `shell`, `toolchain`, `build`, `tests`, `min_version`, `max_version` and `exclude` are allowed. Under `containers[]` only `image`, `shell`, `id` and `setup` are allowed. Any other key is rejected at parse time (`deny_unknown_fields`, exit 65), not silently dropped. A `setup:` written one level too high, on the platform instead of the container, is therefore a loud error.
 
 ### Project toolchain (`toolchain`) {#platform-toolchain}
 
@@ -1145,6 +1380,27 @@ platforms:
 ```
 
 `toolchain` is rejected on a platform that declares `containers:` (those legs run a static `ocx` inside docker and never see the host project). The generated workflow's other `setup-ocx` steps pull only the `default` group.
+
+### Build overrides (`build`) {#platform-build}
+
+`platforms.<p>.build` overrides the top-level [`build:`](#build) for one platform. It takes `command`, `runner` and `toolchain`, under the same rules as the top level. `command` is refused for a cargo build. A per-OS script is the usual reason, because Windows and Unix scripts differ. A toolchain group whose tool has no build for one host fails the whole activation there.
+
+```yaml
+build:
+  command: [bash, recipes/build.sh]
+  toolchain: { project: ocx.toml, groups: [build] }
+platforms:
+  linux/amd64: { runner: ubuntu-24.04 }
+  windows/amd64:
+    runner: windows-2025
+    build:
+      command: [pwsh, -File, recipes/build.ps1]       # replaces the top-level command
+      toolchain: { project: ocx.toml, groups: [build-windows] }
+```
+
+**A present field replaces the top-level one entirely.** There is no merge, as with `platforms.<p>.tests`. A list-valued `toolchain.groups` or `runner` at the platform level is never combined with the top-level value. A field the override leaves out keeps the top-level value.
+
+`runner` follows the same field-wise rule and adds one fallback below the top level, so the full order is the [build host resolution](#build-host).
 
 ### Version applicability {#platform-version-applicability}
 

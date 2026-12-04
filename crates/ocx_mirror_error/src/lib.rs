@@ -7,6 +7,7 @@
 //! the `source.type: pylock` / `pypi` failure classifiers ([`pylock`],
 //! [`pypi`]). Re-exported by the root as `ocx_mirror::error`.
 
+pub mod cargo;
 pub mod pylock;
 pub mod pypi;
 
@@ -72,6 +73,15 @@ pub enum MirrorError {
     /// unreachable index (connection refused, timeout, 5xx, malformed JSON
     /// body) stays `SourceError` (69). See [`pypi::classify_error`].
     PypiError(String),
+    /// A `source.type: cargo` refusal of malformed or unsafe index data (an
+    /// unparseable line, a duplicate `vers`, a bad `dl`, an oversized or
+    /// missing `.crate`). "Absent or malformed" is data: exit 65, as
+    /// `PypiError`. An unreachable host stays `SourceError` (69).
+    CargoError(String),
+    /// A build host lacks something the mirror itself requires (`rustup` or
+    /// `cargo-cyclonedx` not on `PATH`, a bad work directory). A host
+    /// configuration error a retry cannot fix: exit 78.
+    BuildEnvironment(String),
 
     // ── `registry sync` variants ────────────────────────────────────────────
     /// A write into the served index tree under `output:` failed — a root
@@ -230,6 +240,8 @@ impl MirrorError {
             Self::CascadeUnrepaired(_) => ExitCode::DataError,
             Self::PylockError(_) => ExitCode::DataError,
             Self::PypiError(_) => ExitCode::DataError,
+            Self::CargoError(_) => ExitCode::DataError,
+            Self::BuildEnvironment(_) => ExitCode::ConfigError,
             // `registry sync` variants
             Self::IndexWriteError(_) => ExitCode::IoError,
             Self::IndexFormatUnsupported(_) => ExitCode::DataError,
@@ -316,6 +328,8 @@ impl MirrorError {
             Self::RepairSignedIndex(_) => Some("repair_signed_index"),
             Self::AdoptServedIndexRefused(_) => Some("adopt_served_index_refused"),
             Self::IndexSignFailed(_) => Some("index_sign_failed"),
+            Self::CargoError(_) => Some("cargo_error"),
+            Self::BuildEnvironment(_) => Some("build_environment"),
             Self::SpecInvalid(_)
             | Self::SpecNotFound(_)
             | Self::ExecutionFailed(_)
@@ -444,6 +458,8 @@ impl std::fmt::Display for MirrorError {
             Self::CascadeUnrepaired(target) => write!(f, "cascade findings remain for {target}"),
             Self::PylockError(msg) => write!(f, "pylock error: {msg}"),
             Self::PypiError(msg) => write!(f, "pypi error: {msg}"),
+            Self::CargoError(msg) => write!(f, "cargo error: {msg}"),
+            Self::BuildEnvironment(msg) => write!(f, "build environment error: {msg}"),
             // `registry sync` variants
             Self::IndexWriteError(msg) => write!(f, "index write error: {msg}"),
             Self::IndexFormatUnsupported(version) => {
@@ -511,7 +527,7 @@ impl From<ocx_mirror_http::HttpError> for MirrorError {
         use ocx_mirror_http::HttpError;
         match error {
             HttpError::ClientBuild(message) => Self::ExecutionFailed(vec![message]),
-            HttpError::Source(message) => Self::SourceError(message),
+            HttpError::Source(message) | HttpError::TooLarge(message) => Self::SourceError(message),
         }
     }
 }
@@ -1119,6 +1135,11 @@ mod tests {
             |e| matches!(e, MirrorError::SourceError(m) if m == "m"),
         );
         check(
+            HttpError::TooLarge("m".into()),
+            ExitCode::Unavailable,
+            |e| matches!(e, MirrorError::SourceError(m) if m == "m"),
+        );
+        check(
             AuthError::Usage("m".into()),
             ExitCode::UsageError,
             |e| matches!(e, MirrorError::SpecUsageError(m) if m == "m"),
@@ -1231,5 +1252,27 @@ mod tests {
         for (error, expected) in cases {
             assert_eq!(tls_exit_code(&error), expected, "{error:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod cargo_variant_tests {
+    use super::*;
+
+    #[test]
+    fn cargo_error_is_65_and_build_environment_is_78() {
+        assert_eq!(
+            MirrorError::CargoError("x".into()).kind_exit_code(),
+            ExitCode::DataError
+        );
+        assert_eq!(
+            MirrorError::BuildEnvironment("x".into()).kind_exit_code(),
+            ExitCode::ConfigError
+        );
+        assert_eq!(MirrorError::CargoError("x".into()).slug(), Some("cargo_error"));
+        assert_eq!(
+            MirrorError::BuildEnvironment("x".into()).slug(),
+            Some("build_environment")
+        );
     }
 }

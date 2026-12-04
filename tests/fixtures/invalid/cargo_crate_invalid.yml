@@ -1,0 +1,16 @@
+# expect: source.crate
+# expect: invalid crate name "1tool"
+# expect: must match ^[A-Za-z]
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+  crate: 1tool
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

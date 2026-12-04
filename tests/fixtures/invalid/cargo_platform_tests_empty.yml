@@ -1,0 +1,15 @@
+# expect: platforms.linux/amd64.tests
+# expect: needs a non-empty test list
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+    tests: []
+tests:
+  - name: version
+    command: tool --version

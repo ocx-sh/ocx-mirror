@@ -42,12 +42,18 @@ pub struct TestFailure {
     pub message: String,
 }
 
+/// `PlatformFailure::reason`: a planned build `(V, P)` has no readable `build.json`.
+pub const REASON_BUILD_RECORD_MISSING: &str = "build_record_missing";
+/// `PlatformFailure::reason`: the `build.json` disagrees with the plan, the spec or the files.
+pub const REASON_BUILD_RECORD_MISMATCH: &str = "build_record_mismatch";
+
 /// A platform that failed within a version's push attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlatformFailure {
     /// Platform slug (e.g. `darwin/amd64`).
     pub platform: String,
-    /// Reason category (`test_failed`, `missing_junit`, `push_error`).
+    /// Reason category (`test_failed`, `missing_junit`, `push_error`, `missing_bundle`,
+    /// [`REASON_BUILD_RECORD_MISSING`], [`REASON_BUILD_RECORD_MISMATCH`]).
     pub reason: String,
     /// Individual test failures for this platform, if any.
     pub failed_tests: Vec<TestFailure>,

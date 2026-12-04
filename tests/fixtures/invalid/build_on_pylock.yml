@@ -1,0 +1,14 @@
+# expect: build: not supported for source.type 'pylock'
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: pylock
+  path: pylock.toml
+python:
+  version: "3.13.1"
+  abi: cp313
+  interpreter_package: "ocx.sh/python/cpython:3.13.1"
+build:
+  command: ["./b.sh"]

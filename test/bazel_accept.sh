@@ -111,8 +111,10 @@ export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
 home=$(mktemp -d "$TMPDIR/home.XXXXXXXX")
 trap 'chmod -R u+w "$home" 2>/dev/null; rm -rf "$home"' EXIT
 
+# `requires_rust_toolchain` drives the host's rustup/cargo: nothing host-side may
+# pick a cached verdict, so the target deselects it (the suite runs it natively).
 cd "$suite"
-set -- "$uv" run --locked env HOME="$home" pytest -n auto --junit-xml="$XML_OUTPUT_FILE"
+set -- "$uv" run --locked env HOME="$home" pytest -n auto -m "not requires_rust_toolchain" --junit-xml="$XML_OUTPUT_FILE"
 
 # One acceptance run at a time on this HOST (ocx's runner, test/bazel.bzl):
 # `exclusive` serialises one invocation's tests only, and a run from another

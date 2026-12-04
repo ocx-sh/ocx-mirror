@@ -9,6 +9,7 @@
 //! error or spec type. Adapters return `anyhow` chains the root classifies;
 //! the one typed error is [`github_release::GithubClientError`].
 
+pub mod cargo;
 pub mod generator;
 pub mod github_release;
 pub mod pylock;

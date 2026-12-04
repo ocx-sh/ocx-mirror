@@ -49,10 +49,12 @@
 //! The OCI transport is deliberately **not** routed through here: it belongs to
 //! `ocx_oci`, which configures its own roots, timeouts and auth ladder.
 
-use std::sync::{LazyLock, OnceLock};
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use ocx_config::tls::TlsError;
+use ocx_oci::ssrf::{GuardedResolver, ProxyRules};
 use ocx_util::tls::ExtraRoots;
 
 pub mod auth;
@@ -73,6 +75,12 @@ pub enum HttpError {
     /// `MirrorError::SourceError` (exit 69).
     #[error("source error: {0}")]
     Source(String),
+    /// A body declared or streamed over its cap; maps to the same
+    /// `MirrorError::SourceError` (exit 69) as [`HttpError::Source`], but a
+    /// caller that treats an oversize body differently from a failed read
+    /// matches on the variant, not on the message.
+    #[error("source error: {0}")]
+    TooLarge(String),
 }
 
 /// The operator's extra CA roots, installed once by [`install_extra_roots`].
@@ -146,6 +154,49 @@ pub fn builder() -> reqwest::ClientBuilder {
     ))
 }
 
+/// The client for a validated base URL, with the pre-flight's own answer pinned
+/// into it and the SSRF floor installed as its resolver.
+///
+/// Split out of `registry_sync::catalog::build_source_index_client` so the pin can be exercised with
+/// a name the resolver cannot answer at all — the only way to observe that the
+/// connect phase never re-resolves, since both the pre-flight and reqwest would
+/// otherwise consult the same resolver and agree.
+pub fn ssrf_floored_client(
+    pin: Option<(String, Vec<SocketAddr>)>,
+    trusted_hosts: &[String],
+    rules: Arc<ProxyRules>,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+) -> Result<reqwest::Client, HttpError> {
+    let mut builder = builder()
+        // Not decoration: without it a validated host answers `302` and
+        // relocates the fetch to a host the pre-flight never saw, which is the
+        // whole SSRF window reopened (CWE-918) — and a redirect to `http://`
+        // would strip the transport too (CWE-319). A static index tree needs
+        // no redirects.
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        // The floor at dial time, beneath the pin: any name that reaches DNS
+        // (none is pinned on a proxied route) is resolved, validated and
+        // pinned here, and the proxy's own host is the one name admitted with
+        // no range judgement (the same hook `registry_copy` installs).
+        .dns_resolver(Arc::new(GuardedResolver::new(Arc::new(trusted_hosts.to_vec()), rules)));
+
+    // The pre-flight's answer, pinned — consulted before the resolver above,
+    // so a pinned name never reaches DNS. Without it reqwest performs a *second*
+    // DNS lookup when the first socket opens, and nothing carries the verdict
+    // from one to the other. The port rides along unused: reqwest documents
+    // that the URL's own port always wins over the override's.
+    if let Some((host, addresses)) = &pin {
+        builder = builder.resolve_to_addrs(host, addresses);
+    }
+
+    builder
+        .build()
+        .map_err(|error| HttpError::Source(format!("index HTTP client build failed: {error}")))
+}
+
 /// The default client: [`builder`] with no further configuration.
 ///
 /// # Errors
@@ -170,8 +221,8 @@ pub fn client() -> Result<reqwest::Client, HttpError> {
 ///
 /// # Errors
 ///
-/// [`HttpError::Source`] when the body is declared or streamed over
-/// `cap`, or when a chunk cannot be read.
+/// [`HttpError::TooLarge`] when the body is declared or streamed over `cap`;
+/// [`HttpError::Source`] when a chunk cannot be read.
 // ponytail: `registry_sync/catalog.rs` keeps its own copy. Its read error
 // goes through `fetch_failed`, so converting it would change a message in a
 // subsystem this seam does not own.
@@ -180,7 +231,7 @@ pub async fn read_capped(response: &mut reqwest::Response, label: &str, cap: usi
     if let Some(declared) = response.content_length()
         && declared > cap as u64
     {
-        return Err(HttpError::Source(format!(
+        return Err(HttpError::TooLarge(format!(
             "{label} declares {declared} bytes, over the {cap}-byte cap"
         )));
     }
@@ -195,7 +246,7 @@ pub async fn read_capped(response: &mut reqwest::Response, label: &str, cap: usi
         .map_err(|error| HttpError::Source(format!("cannot read {label}: {error}")))?
     {
         if bytes.len() + chunk.len() > cap {
-            return Err(HttpError::Source(format!("{label} exceeds the {cap}-byte cap")));
+            return Err(HttpError::TooLarge(format!("{label} exceeds the {cap}-byte cap")));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -328,6 +379,7 @@ SQAwRgIhAIimfmMHX7/vmMP25byiTv2805OMtA09CIveorIXnd22AiEA3cW26Dqb
             4,
         )
         .await;
+        assert!(matches!(error, HttpError::TooLarge(_)), "{error:?}");
         assert_eq!(
             error.to_string(),
             "source error: versions document declares 10 bytes, over the 4-byte cap"
@@ -341,6 +393,7 @@ SQAwRgIhAIimfmMHX7/vmMP25byiTv2805OMtA09CIveorIXnd22AiEA3cW26Dqb
             8,
         )
         .await;
+        assert!(matches!(error, HttpError::TooLarge(_)), "{error:?}");
         assert_eq!(
             error.to_string(),
             "source error: versions document exceeds the 8-byte cap"
@@ -354,6 +407,7 @@ SQAwRgIhAIimfmMHX7/vmMP25byiTv2805OMtA09CIveorIXnd22AiEA3cW26Dqb
             100,
         )
         .await;
+        assert!(matches!(error, HttpError::Source(_)), "{error:?}");
         assert_eq!(
             error.to_string(),
             "source error: cannot read versions document: error decoding response body"

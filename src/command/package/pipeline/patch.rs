@@ -49,6 +49,7 @@ use ocx_package::version::Version;
 
 use crate::command::package::pipeline::announce;
 use crate::command::package::pipeline::plan::{image_drift, leaf_versions};
+use crate::command::package::sync::refuse_build_spec;
 use crate::error::MirrorError;
 use crate::pipeline::ocx_cli::announce::{
     ANNOUNCE_TIMEOUT, TagSource, announce_credential_present, invoke_announce, missing_credential_hint,
@@ -106,6 +107,7 @@ impl Patch {
     pub async fn execute(&self, _printer: &DataInterface) -> Result<(), MirrorError> {
         let spec = spec::load_spec(&self.spec).await?;
         let spec_dir = self.spec.parent().unwrap_or(Path::new("."));
+        refuse_build_spec(&spec, "pipeline patch")?;
 
         let client = crate::command::package::registry_client()?;
         let publisher = Publisher::new(client);

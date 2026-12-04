@@ -286,7 +286,8 @@ jobs:
 
   test:
     needs: [discover, prepare]
-    if: (needs.discover.outputs.has_new == 'true') && inputs.mode != 'backfill'
+    # `!cancelled()`: a failed prepare must not skip the test job; the missing bundle reds its leg.
+    if: ${{ !cancelled() && (needs.discover.outputs.has_new == 'true') && inputs.mode != 'backfill' }}
     strategy:
       fail-fast: false
       matrix:
@@ -340,6 +341,7 @@ jobs:
             | head -n1 | tr -d '\r' || true)
           export CI_JOB_URL
           VERSIONS='${{ needs.discover.outputs.versions }}'
+          ANY_FAILED=0
           for VERSION in $(echo "${VERSIONS}" | jq -r '.[].version' | tr -d '\r'); do
             # Skip versions whose declared platform set excludes this matrix
             # leg's platform. `discover` lists, per version, only the platforms
@@ -406,10 +408,14 @@ jobs:
             } > "${JUNIT_FILE}"
             echo "wrote ${JUNIT_FILE} (tests=${TEST_COUNT}, failures=${FAILURES})"
             if [ "${FAILURES}" -gt 0 ]; then
-              exit 1
+              ANY_FAILED=1
             fi
 
           done
+          # Every version's JUnit is written before the job fails.
+          if [ "${ANY_FAILED}" -ne 0 ]; then
+            exit 1
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:

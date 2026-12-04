@@ -82,6 +82,33 @@ Scoping out the execution environment is not a blanket exemption. Still required
 - **Fail closed on malformed foreign input.** A parse that gives up and continues
   is how foreign data becomes control flow.
 
+## Build legs run upstream code — accepted
+
+**Owner rulings, 2026-09-17 and 2026-12-03** (`adr_cargo_source_kind.md` § Security,
+`adr_build_legs.md`). A build leg (`source.type: cargo`, or `build.command` on an
+archive source) executes code the upstream author wrote: `build.rs`, proc macros,
+the operator's recipe, the project's own build system. That execution happens
+inside the trusted execution environment, so what the code can reach there (the
+leg's environment, a `source-read` credential, the runner's memory) is an accepted
+risk, not a finding. Do not model a malicious crate author as able to defeat the
+runner.
+
+What stays in scope, because it crosses the network or guards the job split:
+
+- **The job split.** A build leg holds no registry-write, signing, announce or
+  webhook credential; `push` alone does. The scrub keeps every credential-shaped
+  variable out of the build child.
+- **Foreign bytes.** The index entry and the `.crate` are validated before use:
+  `cksum` verified before any unpack or build, size and entry caps, no link or
+  device entries, no path escape, SSRF floor on every fetch, credentials sent to
+  trusted hosts only.
+- **The plan.** `--plan-sha256` stops a leg from rewriting `plan.json`.
+- **The CI log.** Relayed build output is tool-prefixed and stripped of control
+  characters, so it cannot forge a workflow command.
+
+On a single host the split holds only if the operator builds it (`adr_build_legs.md`
+S21).
+
 ## For reviewers
 
 State the attacker in every finding. A finding without a named attacker and a

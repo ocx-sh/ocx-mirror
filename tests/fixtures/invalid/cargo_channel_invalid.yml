@@ -1,0 +1,17 @@
+# expect: cargo.channel
+# expect: invalid rust channel "stable-x86_64-unknown-linux-gnu"
+# expect: must be stable, beta, nightly
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  channel: stable-x86_64-unknown-linux-gnu
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

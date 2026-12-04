@@ -13,9 +13,7 @@
 //! here because both answer the same question: what capability does this job's
 //! credential have to grant.
 
-use std::collections::BTreeMap;
-
-use crate::spec::{KeyConfig, MirrorSpec, Ref};
+use crate::spec::{EnvClass, MirrorSpec};
 
 /// GitHub's own container registry — authenticated with the workflow's
 /// `GITHUB_TOKEN`, not with the shared `OCX_MIRROR_REGISTRY_*` org secrets.
@@ -149,30 +147,7 @@ pub fn render_sign_env(spec: &MirrorSpec) -> String {
         return String::new();
     };
 
-    let mut vars: Vec<&Ref> = Vec::new();
-    let mut secrets: Vec<&Ref> = Vec::new();
-    if let Some(keyless) = &sign.keyless {
-        vars.extend(keyless.fulcio.iter().chain(keyless.rekor.iter()));
-        secrets.extend(keyless.identity_token.iter());
-    }
-    match &sign.key {
-        Some(KeyConfig::Reference(reference)) => secrets.push(reference),
-        Some(KeyConfig::Full(key)) => {
-            secrets.push(&key.reference);
-            secrets.extend(key.passphrase.iter());
-            vars.extend(key.rekor.iter());
-        }
-        None => {}
-    }
-
-    let mut mapped: BTreeMap<&str, &str> = BTreeMap::new();
-    for (references, context) in [(vars, "vars"), (secrets, "secrets")] {
-        for reference in references {
-            if let Ref::Env(name) = reference {
-                mapped.insert(name, context);
-            }
-        }
-    }
+    let mapped = sign.env_names();
     if mapped.is_empty() {
         return String::new();
     }
@@ -180,7 +155,11 @@ pub fn render_sign_env(spec: &MirrorSpec) -> String {
     let mut rendered = String::from(
         "\n          # Signing material named by `sign:` in the spec — ocx-mirror resolves\n          # each `env://NAME` from this step's environment.",
     );
-    for (name, context) in mapped {
+    for (name, class) in mapped {
+        let context = match class {
+            EnvClass::Plain => "vars",
+            EnvClass::Secret => "secrets",
+        };
         rendered.push_str(&format!("\n          {name}: ${{{{ {context}.{name} }}}}"));
     }
     rendered

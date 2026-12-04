@@ -1,0 +1,16 @@
+# expect: cargo.toolchain_file
+# expect: does not exist
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+cargo:
+  toolchain_file: no-such-toolchain.toml
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

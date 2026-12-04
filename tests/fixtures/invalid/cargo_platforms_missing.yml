@@ -1,0 +1,10 @@
+# expect: platforms: required
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+tests:
+  - name: version
+    command: tool --version

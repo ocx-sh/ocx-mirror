@@ -120,6 +120,7 @@ fn run(
         write_summary: summary.to_path_buf(),
         sbom_dir,
         plan,
+        plan_sha256: None,
     };
     let result = tokio::runtime::Runtime::new()
         .unwrap()

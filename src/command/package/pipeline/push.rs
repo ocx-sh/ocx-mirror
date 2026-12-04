@@ -6,6 +6,7 @@
 //! and emit `run-summary.json`.
 
 mod alias;
+mod build_record;
 mod bundles;
 mod gating;
 mod verdict;
@@ -14,11 +15,12 @@ mod verdict;
 // through `use super::super::*;`, so a glob keeps each child's surface
 // visible to them without naming items push.rs does not itself call.
 use alias::*;
+use build_record::{RecordCheck, run_annotations, verify_build_record};
 use bundles::*;
 use gating::*;
 use verdict::*;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use ocx_console::DataInterface;
@@ -32,7 +34,7 @@ use crate::pipeline::ocx_cli::announce::{
 };
 // The `#[path]` test modules reach this through the glob; production code
 // names the variable only through `missing_credential_hint`.
-use super::plan::{PlanAssetEntry, PlanReport};
+use super::plan::{PlanAssetEntry, PlanReport, check_plan_for_consumer};
 #[cfg(test)]
 use crate::pipeline::ocx_cli::announce::ENV_ANNOUNCE_TOKEN;
 use crate::pipeline::ocx_cli::create::compiled_sidecar_path;
@@ -90,6 +92,11 @@ pub struct Push {
     /// SBOM and downloaded asset. Required for a spec with `sbom:`.
     #[arg(long, value_name = "FILE")]
     pub plan: Option<PathBuf>,
+
+    /// Lowercase hex sha256 of the `--plan` file's bytes; a mismatch exits 65
+    /// before anything is pushed. Pins the plan the build legs ran against.
+    #[arg(long, value_name = "HEX", requires = "plan")]
+    pub plan_sha256: Option<String>,
 }
 
 /// Per-`(V, P)` go/no-go decision after evaluating JUNIT files.
@@ -127,14 +134,25 @@ impl Push {
         // The plan names each platform's upstream SBOM and asset; without it a
         // spec with `sbom:` would silently fall back to the minimal generator
         // for a version that has an upstream document.
-        let plan = match (&self.plan, spec.sbom.is_some()) {
-            (Some(path), true) => Some(read_plan(path).await?),
-            (None, true) => {
+        let is_build = spec.build_kind().is_some();
+        let plan = match &self.plan {
+            Some(path) => {
+                let plan = read_plan(path, self.plan_sha256.as_deref()).await?;
+                check_plan_for_consumer(&plan, &spec)?;
+                Some(plan)
+            }
+            None if is_build => {
+                return Err(MirrorError::SpecUsageError(
+                    "a build spec needs --plan plan.json: push publishes only the planned versions and platforms"
+                        .into(),
+                ));
+            }
+            None if spec.sbom.is_some() => {
                 return Err(MirrorError::SpecUsageError(
                     "the spec has sbom:, so push needs --plan plan.json to find each platform's upstream SBOM".into(),
                 ));
             }
-            _ => None,
+            None => None,
         };
 
         // GHA workflow stamps the push job's html_url here so the Discord
@@ -148,7 +166,18 @@ impl Push {
 
         // ── Enumerate declared (version, platform) pairs from the bundles dir ──
         // Bundle files are named: `bundle-{V}-{platform_slug}.tar.xz`
-        let bundle_map = enumerate_bundles(&self.bundles_dir).await?;
+        let mut bundle_map = if plan.is_some() {
+            // With a plan, completeness is judged against it: an absent dir is
+            // zero bundles (no leg produced one), not an I/O error.
+            enumerate_bundles_if_present(&self.bundles_dir).await?
+        } else {
+            enumerate_bundles(&self.bundles_dir).await?
+        };
+        if let (true, Some(plan)) = (is_build, plan.as_ref()) {
+            for ignored in apply_plan_to_bundles(plan, &mut bundle_map) {
+                log::warn!("[{}] Ignoring bundle {ignored}: not in the plan", spec.name);
+            }
+        }
 
         if bundle_map.is_empty() {
             log::info!("[{}] No bundles found in {}", spec.name, self.bundles_dir.display());
@@ -185,6 +214,12 @@ impl Push {
         // ── Process each version in semver order ─────────────────────────────
         let mut version_summaries: Vec<VersionSummary> = Vec::new();
 
+        let record_check = plan.as_ref().filter(|_| is_build).map(|plan| RecordCheck {
+            spec: &spec,
+            plan,
+            bundles_dir: &self.bundles_dir,
+        });
+
         for version in &versions {
             let platforms_for_version = bundle_map.get(version).cloned().unwrap_or_default();
 
@@ -208,8 +243,24 @@ impl Push {
             let mut platforms_failed: Vec<PlatformFailure> = Vec::new();
             let mut all_test_failures: Vec<TestFailure> = Vec::new();
             let mut ready: Vec<(String, PathBuf)> = Vec::new();
+            let mut leg_sboms: HashMap<String, Vec<u8>> = HashMap::new();
+            let mut leg_provenance: Vec<BTreeMap<String, String>> = Vec::new();
 
             for platform_str in &sorted_platforms {
+                // A planned pair whose bundle never arrived fails on that,
+                // whatever the JUnit says: there is nothing to push.
+                let bundle_path = bundle_path_for(&self.bundles_dir, version, &platform_to_slug(platform_str));
+                if !bundle_path.exists() {
+                    platforms_failed.push(PlatformFailure {
+                        platform: platform_str.clone(),
+                        reason: "missing_bundle".to_string(),
+                        failed_tests: vec![],
+                        job_url: push_job_url.clone(),
+                        exit_code: None,
+                    });
+                    continue;
+                }
+
                 // Determine expected container IDs from spec.
                 let container_ids = container_ids_for_platform(&spec, platform_str);
 
@@ -232,18 +283,31 @@ impl Push {
                         all_test_failures.extend(test_failures);
                     }
                     VpDecision::Green => {
-                        let bundle_path = bundle_path_for(&self.bundles_dir, version, &platform_to_slug(platform_str));
-                        if bundle_path.exists() {
+                        let Some(check) = &record_check else {
                             ready.push((platform_str.clone(), bundle_path));
-                        } else {
-                            // Bundle absent — treat as failure.
-                            platforms_failed.push(PlatformFailure {
-                                platform: platform_str.clone(),
-                                reason: "missing_bundle".to_string(),
-                                failed_tests: vec![],
-                                job_url: push_job_url.clone(),
-                                exit_code: None,
-                            });
+                            continue;
+                        };
+                        match verify_build_record(check, version, platform_str, &bundle_path).await {
+                            Ok(leg) => {
+                                leg_sboms.extend(leg.sbom.map(|bytes| (platform_str.clone(), bytes)));
+                                leg_provenance.push(leg.provenance);
+                                ready.push((platform_str.clone(), bundle_path));
+                            }
+                            Err(fault) => {
+                                log::error!(
+                                    "[{}] {version}/{platform_str}: {}: {}",
+                                    spec.name,
+                                    fault.reason(),
+                                    fault.detail()
+                                );
+                                platforms_failed.push(PlatformFailure {
+                                    platform: platform_str.clone(),
+                                    reason: fault.reason().to_string(),
+                                    failed_tests: vec![],
+                                    job_url: push_job_url.clone(),
+                                    exit_code: None,
+                                });
+                            }
                         }
                     }
                 }
@@ -255,6 +319,8 @@ impl Push {
             let mut all_skipped_existing = platforms_failed.is_empty();
             let target_ref = format!("{}:{}", spec.target.reference(), version);
             let mut sbom_sources = BTreeMap::new();
+            let annotations =
+                run_annotations(&publisher, &spec, plan.as_ref(), version, &annotations, &leg_provenance).await?;
             let sbom_context = SbomContext {
                 spec: &spec,
                 sign: sign.as_ref(),
@@ -280,7 +346,13 @@ impl Push {
                 // written, so a document that fails validation or attestation
                 // publishes nothing. An SPDX one is attested after the push.
                 let request = sbom_context
-                    .request(&target_ref, version, platform_str, bundle_path)
+                    .request(
+                        &target_ref,
+                        version,
+                        platform_str,
+                        bundle_path,
+                        leg_sboms.remove(platform_str),
+                    )
                     .await;
                 let (request, staged) = match stage_sbom(request).await {
                     Ok(staged) => staged,
@@ -984,12 +1056,14 @@ impl SbomContext<'_> {
         version: &'r str,
         platform: &'r str,
         bundle_path: &Path,
+        leg_document: Option<Vec<u8>>,
     ) -> Result<AttachRequest<'r>, MirrorError> {
         let mut request = AttachRequest::new(self.spec.sbom.as_ref(), self.sign, target_ref, version, platform);
         if self.spec.sbom.is_none() {
             return Ok(request);
         }
         request.sbom_dir = self.sbom_dir.map(Path::to_path_buf);
+        request.leg_document = leg_document;
         request.build_timestamp = build_timestamp_of(self.annotations);
         request.dependencies = dependencies_from_file(&compiled_sidecar_path(bundle_path)).await?;
         if let Some(asset) = self.plan.and_then(|plan| plan_asset(plan, version, platform)) {
@@ -1023,11 +1097,26 @@ fn plan_asset<'a>(plan: &'a PlanReport, version: &str, platform: &str) -> Option
         .find(|asset| asset.platform == platform)
 }
 
-async fn read_plan(path: &Path) -> Result<PlanReport, MirrorError> {
-    let content = tokio::fs::read_to_string(path)
+async fn read_plan(path: &Path, expected_sha256: Option<&str>) -> Result<PlanReport, MirrorError> {
+    let bytes = tokio::fs::read(path)
         .await
         .map_err(|e| MirrorError::PlanError(format!("failed to read plan file '{}': {e}", path.display())))?;
-    serde_json::from_str(&content)
+    if let Some(expected) = expected_sha256 {
+        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(MirrorError::PlanError(
+                "--plan-sha256 must be 64 hexadecimal characters".into(),
+            ));
+        }
+        let actual = ocx_oci::Algorithm::Sha256.hash(&bytes).to_string();
+        let actual = actual.strip_prefix("sha256:").unwrap_or(&actual).to_string();
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(MirrorError::PlanError(format!(
+                "plan file '{}' does not match --plan-sha256 (got {actual})",
+                path.display()
+            )));
+        }
+    }
+    serde_json::from_slice(&bytes)
         .map_err(|e| MirrorError::PlanError(format!("failed to parse plan file '{}': {e}", path.display())))
 }
 
@@ -1095,7 +1184,10 @@ fn record_sbom(
 fn compute_source_url(source: &spec::Source) -> Option<String> {
     match source {
         spec::Source::GithubRelease { owner, repo, .. } => Some(format!("https://github.com/{owner}/{repo}")),
-        spec::Source::UrlIndex(_) | spec::Source::Pylock { .. } | spec::Source::Pypi { .. } => None,
+        spec::Source::UrlIndex(_)
+        | spec::Source::Pylock { .. }
+        | spec::Source::Pypi { .. }
+        | spec::Source::Cargo { .. } => None,
     }
 }
 
@@ -1278,3 +1370,38 @@ async fn write_run_summary(path: &Path, summary: &RunSummary) -> Result<(), Mirr
 #[cfg(test)]
 #[path = "push/tests.rs"]
 mod tests;
+
+/// [`enumerate_bundles`] where a missing directory means no bundles.
+async fn enumerate_bundles_if_present(dir: &Path) -> Result<HashMap<String, Vec<String>>, MirrorError> {
+    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+        return Ok(HashMap::new());
+    }
+    enumerate_bundles(dir).await
+}
+
+/// Restrict the bundles to the plan's non-drift `(version, platform)` pairs and
+/// add every planned pair, so one without a bundle surfaces as
+/// `missing_bundle`. Returns each dropped unplanned bundle as `version/slug`,
+/// for the caller to warn about.
+fn apply_plan_to_bundles(plan: &PlanReport, bundle_map: &mut HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut planned: HashMap<String, Vec<String>> = HashMap::new();
+    for entry in plan
+        .versions
+        .iter()
+        .filter(|e| !matches!(e.kind, super::plan::PlanVersionKind::MetadataDrift))
+    {
+        planned
+            .entry(entry.version.clone())
+            .or_default()
+            .extend(entry.platforms.iter().map(|p| platform_to_slug(p)));
+    }
+    let mut ignored: Vec<String> = bundle_map
+        .iter()
+        .flat_map(|(version, slugs)| slugs.iter().map(move |slug| (version, slug)))
+        .filter(|(version, slug)| !planned.get(*version).is_some_and(|p| p.contains(slug)))
+        .map(|(version, slug)| format!("{version}/{slug}"))
+        .collect();
+    ignored.sort();
+    *bundle_map = planned;
+    ignored
+}

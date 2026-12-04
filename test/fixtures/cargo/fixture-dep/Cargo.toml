@@ -1,0 +1,6 @@
+[package]
+name = "fixture-dep"
+version = "0.1.0"
+edition = "2021"
+description = "Lib-only fixture crate: the one dependency of fixture-tool, and the lib-only refusal case"
+license = "Apache-2.0"

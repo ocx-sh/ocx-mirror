@@ -4,6 +4,9 @@
 //! `ocx-mirror package pipeline plan` — compute which versions need work without
 //! side-effects. Used by the GHA `discover` job.
 
+pub(crate) mod build_step;
+pub(crate) mod cargo;
+mod consumer;
 mod drift;
 mod env;
 mod legs;
@@ -12,6 +15,7 @@ mod legs;
 // through `use super::super::*;`. `pub(crate)` because `patch` and
 // `prepare` reach several of these by their `plan::` path, which the split
 // is not meant to change.
+pub(crate) use consumer::check_plan_for_consumer;
 pub(crate) use drift::*;
 pub(crate) use env::*;
 pub(crate) use legs::*;
@@ -64,7 +68,7 @@ pub(crate) const DEFAULT_LOCKS_DIR: &str = "locks";
 /// "Version Enum via serde_repr"): that pattern rejects unrecognised versions
 /// on read, and the plan.json contract promises the opposite — a consumer
 /// reads the fields it knows and ignores the rest.
-pub const PLAN_SCHEMA_VERSION: u32 = 4;
+pub const PLAN_SCHEMA_VERSION: u32 = 5;
 
 /// Maximum number of published tags read concurrently by the drift scan.
 ///
@@ -77,11 +81,12 @@ const DRIFT_SCAN_CONCURRENCY: usize = 64;
 
 /// `new` | `backfill-partial` | `metadata-drift` — what kind of work is needed
 /// for this version.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum PlanVersionKind {
     /// Version not yet present in the target registry.
+    #[default]
     New,
     /// Version present for some platforms but missing for others.
     BackfillPartial,
@@ -135,8 +140,54 @@ pub struct PlanAssetEntry {
     pub sbom: Option<ocx_mirror_source::url_index::SbomRef>,
 }
 
-/// A single version entry in the plan output.
+/// `versions[].build` (since v5): the kind-neutral build marker. An entry with
+/// it gets one prepare per element of its `platforms`, on `legs[p].build.runner`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct PlanVersionBuild {
+    /// Bound of one build run, seconds.
+    pub timeout_seconds: u64,
+    /// Must-understand list: a renderer that meets a value it does not
+    /// implement fails the render. v5 emits `toolchain`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+}
+
+/// `versions[].cargo` (since v5, cargo only). Plain strings on the wire;
+/// `prepare` and `push` re-validate each with the cargo grammars.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct PlanCargo {
+    #[serde(rename = "crate")]
+    pub crate_name: String,
+    /// The crate version, equal to `source_version`.
+    pub version: String,
+    /// The resolved sparse index base, default included.
+    pub index: String,
+    /// The resolved channel.
+    pub channel: String,
+    /// `spec`, `toolchain_file`, `source` or `default`. Informational.
+    pub channel_origin: String,
+    /// Sorted, deduped.
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub no_default_features: bool,
+    /// The expected bin set, sorted.
+    #[serde(default)]
+    pub bins: Vec<String>,
+}
+
+/// `versions[].sbom_command`: present iff the spec sets `sbom.command`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+pub struct PlanSbomCommand {
+    /// Bound of one command run, seconds.
+    pub timeout_seconds: u64,
+}
+
+/// A single version entry in the plan output.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct PlanVersionEntry {
     /// Normalized tag the pipeline publishes — including the
@@ -172,11 +223,20 @@ pub struct PlanVersionEntry {
     /// entry was resolved from. Set only for `source.type: pypi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pylock: Option<String>,
+    /// Build marker (since v5); present on every non-drift entry of a build kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<PlanVersionBuild>,
+    /// Cargo build parameters (since v5); present iff `source.type: cargo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<PlanCargo>,
+    /// Present iff the spec sets `sbom.command` and the entry is not `metadata-drift`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sbom_command: Option<PlanSbomCommand>,
 }
 
 /// Structured output of `ocx-mirror package pipeline plan`.
 ///
-/// JSON shape (schema_version 4 — v4 adds a per-asset `digest`, the
+/// JSON shape (schema_version 5 — v5 adds the build facts; v4 added a per-asset `digest`, the
 /// per-platform `legs` map, and the resolved `versions_resolved` window;
 /// v3 added the `metadata-drift` kind and the `has_drift` gate; v2 added
 /// `source_version`, `variant`, and resolved `assets` per version entry so
@@ -184,7 +244,7 @@ pub struct PlanVersionEntry {
 /// issue #160):
 /// ```json
 /// {
-///   "schema_version": 4,
+///   "schema_version": 5,
 ///   "has_new": true,
 ///   "has_drift": false,
 ///   "versions": [...],
@@ -293,11 +353,13 @@ impl PlanCmd {
 ///
 /// Extracted so that integration tests can call it without going through the
 /// full CLI surface (file-system spec path, `Printer`, format detection).
-async fn build_plan_report(
+pub(crate) async fn build_plan_report(
     spec: &MirrorSpec,
     spec_dir: &std::path::Path,
     locks_dir: &Path,
 ) -> Result<PlanReport, MirrorError> {
+    refuse_empty_tests(spec)?;
+
     // Build target identifier for registry queries.
     let client = crate::command::package::registry_client()?;
     let publisher = Publisher::new(client);
@@ -334,6 +396,17 @@ async fn build_plan_report(
         target_registry::fetch_published_platforms(&publisher, &identifier, &tags_needing_platform_check).await?;
 
     let version_map = VersionPlatformMap::from_tags_and_platforms(&all_tags, platform_info);
+
+    // A cargo source is discovered through its own sparse-index path and its
+    // entries are pre-read per version; it has no drift scan, so
+    // `has_drift` is always false and the patch job never fires for it.
+    if let Source::Cargo { .. } = &spec.source {
+        let bounds = spec::resolve_version_bounds(spec.versions.as_ref(), spec_dir).await?;
+        let build_ts = normalizer::build_timestamp(&spec.build_timestamp);
+        let versions =
+            cargo::build_cargo_plan_entries(spec, spec_dir, &all_tags, &version_map, &bounds, &build_ts).await?;
+        return Ok(env_plan_report(spec, versions, &bounds));
+    }
 
     // Fetch upstream versions. `list_upstream_versions` already classifies
     // the failure per source type (pylock/pypi: PylockError/PypiError for
@@ -396,7 +469,12 @@ async fn build_plan_report(
             .await?;
             return Ok(env_plan_report(spec, versions, &bounds));
         }
-        _ => {}
+        Source::Cargo { .. } => {
+            return Err(MirrorError::ExecutionFailed(vec![
+                "a cargo source is planned before the upstream crawl".to_owned(),
+            ]));
+        }
+        Source::GithubRelease { .. } | Source::UrlIndex(_) => {}
     }
 
     // Resolve assets per effective variant — same logic as sync.rs.
@@ -481,13 +559,18 @@ async fn build_plan_report(
 
     // Output is oldest-first (filter_versions already sorts semver ascending).
     let has_new = !version_entries.is_empty();
+    stamp_entry_facts(spec, &mut version_entries);
 
     // Published versions whose metadata the spec has since corrected. Appended
     // after the build entries so the download-and-build legs keep leading the
     // plan, and never for a version already scheduled above — one version, one
     // matrix leg.
-    let drift_entries =
-        detect_metadata_drift(&publisher, &identifier, spec, spec_dir, &all_tags, &version_entries).await?;
+    // A built tree cannot be re-derived without a build, so a command build has no drift scan (as cargo has none).
+    let drift_entries = if spec.build_kind().is_some() {
+        Vec::new()
+    } else {
+        detect_metadata_drift(&publisher, &identifier, spec, spec_dir, &all_tags, &version_entries).await?
+    };
     let has_drift = !drift_entries.is_empty();
     version_entries.extend(drift_entries);
 
@@ -557,13 +640,14 @@ fn build_version_entries(
                 variant: rv.variant.clone(),
                 assets,
                 pylock: None,
+                ..Default::default()
             }
         })
         .collect()
 }
 
 /// Plain-text rendering of `PlanReport` — one row per version.
-fn print_plan_plain(report: &PlanReport) {
+pub(crate) fn print_plan_plain(report: &PlanReport) {
     // One line per set edge, above the early return on purpose: a run the
     // ceiling held back is exactly the run whose ceiling the operator needs
     // printed, and a resolved bound is not in the spec to read back.

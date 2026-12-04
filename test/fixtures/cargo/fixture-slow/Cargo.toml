@@ -1,0 +1,11 @@
+[package]
+name = "fixture-slow"
+version = "0.1.0"
+edition = "2021"
+description = "Bin fixture crate whose build script outlives any build timeout: the C5 timeout case"
+license = "Apache-2.0"
+build = "build.rs"
+
+[[bin]]
+name = "fixture-slow"
+path = "src/main.rs"

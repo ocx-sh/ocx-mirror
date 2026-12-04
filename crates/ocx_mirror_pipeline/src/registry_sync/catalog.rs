@@ -61,9 +61,7 @@ use std::time::Duration;
 
 use ocx_index::{CatalogDocument, IndexFormatConfig, IndexRoot, RootCheckFailure, SUPPORTED_FORMAT_VERSION};
 use ocx_mirror_spec::IndexSignature;
-use ocx_oci::ssrf::{
-    DialRoute, DialScheme, GuardedResolver, ProxyRules, guard_destination, proxy_rules, split_host_port,
-};
+use ocx_oci::ssrf::{DialRoute, DialScheme, ProxyRules, guard_destination, proxy_rules, split_host_port};
 use ocx_oci::{Digest, OciIdentifier};
 use serde::Deserialize;
 use url::{Host, Url};
@@ -157,44 +155,20 @@ async fn validate_index_base_host(
 }
 
 /// The client for a validated base URL, with the pre-flight's own answer pinned
-/// into it and the SSRF floor installed as its resolver.
-///
-/// Split out of [`build_source_index_client`] so the pin can be exercised with
-/// a name the resolver cannot answer at all — the only way to observe that the
-/// connect phase never re-resolves, since both the pre-flight and reqwest would
-/// otherwise consult the same resolver and agree.
+/// into it and the SSRF floor installed as its resolver
+/// ([`ocx_mirror_http::ssrf_floored_client`], with this module's timeouts).
 fn index_client(
     pin: Option<(String, Vec<SocketAddr>)>,
     trusted_hosts: &[String],
     rules: Arc<ProxyRules>,
 ) -> Result<reqwest::Client, MirrorError> {
-    let mut builder = ocx_mirror_http::builder()
-        // Not decoration: without it a validated host answers `302` and
-        // relocates the fetch to a host the pre-flight never saw, which is the
-        // whole SSRF window reopened (CWE-918) — and a redirect to `http://`
-        // would strip the transport too (CWE-319). A static index tree needs
-        // no redirects.
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(INDEX_CONNECT_TIMEOUT)
-        .timeout(INDEX_REQUEST_TIMEOUT)
-        // The floor at dial time, beneath the pin: any name that reaches DNS
-        // (none is pinned on a proxied route) is resolved, validated and
-        // pinned here, and the proxy's own host is the one name admitted with
-        // no range judgement (C-046, the same hook `registry_copy` installs).
-        .dns_resolver(Arc::new(GuardedResolver::new(Arc::new(trusted_hosts.to_vec()), rules)));
-
-    // The pre-flight's answer, pinned — consulted before the resolver above,
-    // so a pinned name never reaches DNS. Without it reqwest performs a *second*
-    // DNS lookup when the first socket opens, and nothing carries the verdict
-    // from one to the other. The port rides along unused: reqwest documents
-    // that the URL's own port always wins over the override's.
-    if let Some((host, addresses)) = &pin {
-        builder = builder.resolve_to_addrs(host, addresses);
-    }
-
-    builder
-        .build()
-        .map_err(|error| MirrorError::SourceError(format!("index HTTP client build failed: {error}")))
+    Ok(ocx_mirror_http::ssrf_floored_client(
+        pin,
+        trusted_hosts,
+        rules,
+        INDEX_CONNECT_TIMEOUT,
+        INDEX_REQUEST_TIMEOUT,
+    )?)
 }
 
 /// Refuse a source root whose physical host fails the SSRF floor (C-017).

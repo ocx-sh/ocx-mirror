@@ -45,3 +45,56 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_mirror_sbom.test_a_signal_to_the_mirror_kills_the_command_and_exits_as_the_signal_would[SIGINT-130]: signals: the test sends a POSIX signal to the mirror
 - tests.test_mirror_sbom.test_a_signal_to_the_mirror_kills_the_command_and_exits_as_the_signal_would[SIGTERM-143]: signals: the test sends a POSIX signal to the mirror
 - tests.test_registry_sync_index.test_a_run_leaves_the_mode_of_a_file_it_did_not_write_alone: Unix mode bits
+- tests.test_harness_cargo_index.test_cargo_fetch_locked_resolves_the_dependency_from_the_local_index: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_validate_check_plan_prepare_push_exit_zero_and_the_version_is_cascaded: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_plan_of_a_lib_only_crate_exits_65: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_without_platform_exits_64_and_names_the_build: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_an_unknown_platform_exits_64: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_of_a_build_spec_without_a_plan_and_without_platform_exits_64: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_of_an_archive_spec_with_platform_builds_only_that_bundle: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_bundles_dir_holds_the_bundle_its_metadata_and_the_build_record: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_bundle_content_has_exactly_the_planned_bins_and_no_install_receipts: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_second_prepare_rebuilds_and_removes_the_previous_outputs: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_a_work_dir_below_a_cargo_project_exits_78[Cargo.toml]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_a_work_dir_below_a_cargo_project_exits_78[.cargo/config.toml]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_without_rustup_on_path_exits_78: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_compile_failure_exits_1_with_the_prefixed_cargo_tail: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_build_past_the_timeout_exits_1_and_names_the_timeout: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_without_a_plan_exits_64: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_the_sha256_of_another_file_exits_65_before_any_registry_call: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_every_build_leg_red_marks_every_planned_pair_missing_bundle: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_with_one_leg_missing_is_partial_withholds_the_cascade_and_ignores_an_unplanned_bundle: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[bundle-byte-flipped]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-deleted]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-of-another-platform]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[build-json-with-an-extra-field]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[rustc-with-a-control-byte]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_refuses_a_bundle_whose_build_record_is_faulty[kind-of-another-build]: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_pushed_index_carries_the_build_kind_and_the_cargo_keys: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_annotations_follow_the_spec_build_options: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_the_operators_source_replacement_survives_a_crate_shipped_cargo_config: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_prepare_with_sbom_and_no_cargo_cyclonedx_on_path_exits_78_before_any_child: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_cargo_sbom_is_attested_and_lists_the_one_dependency: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_cargo_sbom_changed_after_prepare_reads_build_record_mismatch_and_does_not_cascade: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_command_sbom_with_one_leg_red_attests_the_green_platform_and_marks_the_red_missing_bundle: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_push_of_an_sbom_command_plan_whose_sbom_job_never_ran_fails_each_package_and_publishes_nothing: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_leg_whose_cargo_cyclonedx_comes_only_from_the_build_toolchain_exits_78_unactivated: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_v4_plan_of_an_archive_spec_still_prepares: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_v5_cargo_plan_prepared_without_platform_exits_64: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_an_unknown_requires_value_exits_65_in_prepare_and_push_before_any_fetch_or_registry_call: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_requires_toolchain_is_accepted_by_prepare_and_push: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_two_legs_reporting_different_rustc_lines_publish_cargo_rustc_mixed: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_backfilled_platform_built_with_other_options_turns_the_disagreeing_annotation_mixed: win32: the cargo module runs on linux only
+- tests.test_mirror_build_command.test_the_command_build_runs_validate_check_plan_prepare_push_and_publishes_the_installed_binary: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_check_plans_a_command_build_spec_and_exits_zero: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_recipe_failing_on_one_platform_records_missing_bundle_and_withholds_the_cascade: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_cyclonedx_file_the_recipe_writes_is_attested_as_the_package_sbom: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_recipe_that_writes_no_sbom_gets_the_minimal_document_naming_the_source: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_non_cyclonedx_sbom_file_fails_the_leg_and_publishes_nothing: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_mirror_build_command.test_a_recipe_needing_a_build_group_tool_fails_on_the_leg_when_nothing_activates_it: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_reference_pipeline.test_the_script_runs_green_and_publishes_every_planned_pair: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_reference_pipeline.test_a_unit_forced_red_is_reported_red_and_publishes_nothing_for_that_unit: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_reference_pipeline.test_a_host_missing_a_planned_label_exits_64_naming_the_platform_and_label_before_any_unit_runs: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_reference_pipeline.test_a_failing_jq_exits_65_and_is_not_read_as_nothing_new: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_reference_pipeline.test_the_s21_probe_goes_red_with_no_build_user_and_a_writable_plan: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
+- tests.test_harness_cargo_index.test_config_index_line_and_crate_are_served_over_https_with_the_ca: openssl -addext is not verified on this lane (the cargo index fixture skips without a usable `openssl`)

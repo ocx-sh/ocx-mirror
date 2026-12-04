@@ -1,0 +1,15 @@
+# expect: sh.ocx.mirror.x
+# expect: reserved
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+assets:
+  linux/amd64:
+    - x
+annotations:
+  sh.ocx.mirror.x: y

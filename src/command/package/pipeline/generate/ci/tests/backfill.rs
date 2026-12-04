@@ -85,7 +85,10 @@ fn every_mirror_job_condition_is_wrapped_and_parenthesised() {
         let has_new = "needs.discover.outputs.has_new == 'true'";
         assert_eq!(if_of(&parsed, "discover"), GUARD);
         assert_eq!(if_of(&parsed, "prepare"), wrapped(has_new));
-        assert_eq!(if_of(&parsed, "test"), wrapped(has_new));
+        assert_eq!(
+            if_of(&parsed, "test"),
+            format!("${{{{ !cancelled() && {} }}}}", wrapped(has_new))
+        );
         assert_eq!(if_of(&parsed, "push"), wrapped(&format!("always() && {has_new}")));
         // The `||` expression keeps its own parentheses inside the wrapper.
         assert_eq!(
@@ -112,7 +115,17 @@ fn only_the_backfill_jobs_run_in_backfill_mode() {
         if name.starts_with("backfill") {
             assert_eq!(condition, IS_BACKFILL, "{name}");
         } else {
-            assert!(condition.ends_with(GUARD), "{name}: {condition}");
+            if name == "test" {
+                // Its condition starts with `!`, so it is a `${{ }}` expression.
+                let inner = condition
+                    .strip_prefix("${{ ")
+                    .and_then(|c| c.strip_suffix(" }}"))
+                    .unwrap_or_else(|| panic!("{name}: not a wrapped expression: {condition}"));
+                assert!(inner.ends_with(GUARD), "{name}: {condition}");
+            } else {
+                assert!(!condition.contains("${{"), "{name}: must be the bare form: {condition}");
+                assert!(condition.ends_with(GUARD), "{name}: {condition}");
+            }
         }
     }
     assert!(IS_BACKFILL.starts_with("github.event_name == 'workflow_dispatch'"));

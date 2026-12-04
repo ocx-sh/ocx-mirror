@@ -15,6 +15,10 @@ mod announce;
 mod announce_token;
 #[path = "tests/argv.rs"]
 mod argv;
+#[path = "tests/build_plan.rs"]
+mod build_plan;
+#[path = "tests/build_record.rs"]
+mod build_record;
 #[path = "tests/cascade_backfill.rs"]
 mod cascade_backfill;
 #[path = "tests/env_push.rs"]

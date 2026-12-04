@@ -1,0 +1,24 @@
+# expect: platforms.linux/amd64.build.toolchain.project must be
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: github_release
+  owner: o
+  repo: r
+  tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
+assets:
+  linux/amd64:
+    - "^tool-.*\\.tar\\.gz$"
+build:
+  command: ["./b.sh"]
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+    build:
+      toolchain:
+        project: ""
+tests:
+  - name: version
+    command: tool --version

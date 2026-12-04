@@ -56,6 +56,7 @@ fn pypi_plan_with_lock(lock_relative: &str) -> PlanReport {
             variant: None,
             assets: vec![],
             pylock: Some(lock_relative.to_string()),
+            ..Default::default()
         }],
         target: "ocx.sh/pycowsay".to_string(),
         ocx_mirror_rev: None,

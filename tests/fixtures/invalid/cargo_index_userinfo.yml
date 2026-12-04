@@ -1,0 +1,15 @@
+# expect: source.index
+# expect: credentials
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+  index: https://user:pw@index.example.com
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version
