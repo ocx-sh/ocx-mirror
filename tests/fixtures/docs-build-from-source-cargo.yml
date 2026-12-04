@@ -5,7 +5,7 @@ cargo:
   channel: "1.89.0"
   bins: [cargo-nextest]
 platforms:
-  linux/amd64:  { runner: ubuntu-24.04 }
+  linux/amd64+libc.glibc: { runner: ubuntu-24.04 }
   darwin/arm64: { runner: macos-15 }
 tests: [{ name: version, command: cargo-nextest --version }]
 sbom: {}

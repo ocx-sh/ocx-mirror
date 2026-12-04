@@ -94,7 +94,7 @@ cases = 154
 label = "//crates/ocx_mirror_spec:ocx_mirror_spec_test"
 crate = "ocx_mirror_spec"
 suite = "ocx_mirror_spec"
-cases = 644
+cases = 648
 
 [[target]]
 label = "//crates/ocx_mirror_test_support:ocx_mirror_test_support_test"

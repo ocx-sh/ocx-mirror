@@ -13,6 +13,7 @@ use std::path::{Component, Path};
 use ocx_mirror_source::cargo::{BinName, CargoFeature, CrateName, RustChannel, parse_toolchain_toml};
 
 use crate::platform_keys::rust_target_triple;
+use crate::wheels::libc_feature;
 use crate::{CargoConfig, MirrorSpec, Source};
 
 /// Upper bound on a `toolchain_file`, the same 1 MiB the `.crate` scan applies.
@@ -146,6 +147,15 @@ pub(crate) fn validate_cargo_spec(spec: &MirrorSpec, spec_dir: &Path, errors: &m
             errors.push(format!(
                 "platforms: '{key}' has no Rust target triple (supported: linux/{{amd64,arm64}} \
                  with an optional +libc.glibc or +libc.musl, darwin/{{amd64,arm64}}, windows/{{amd64,arm64}})"
+            ));
+        } else if spec.libc_lint
+            && let Ok(platform) = key.parse::<ocx_oci::Platform>()
+            && platform.segments().first().is_some_and(|os| os == "linux")
+            && libc_feature(&platform).is_none()
+        {
+            errors.push(format!(
+                "platforms: '{key}' is a bare Linux key, so the cargo build links glibc and package creation \
+                 would refuse it after the build; use '{key}+libc.glibc' or '{key}+libc.musl', or set libc_lint: false"
             ));
         }
         if config

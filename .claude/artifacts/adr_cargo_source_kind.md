@@ -622,7 +622,7 @@ The 65/69 split follows `PypiError` vs `SourceError` (`subsystem-mirror.md` › 
 
 The test runner is also the build host unless `build.runner` or `platforms.<p>.build.runner` names another (pass 6, parent record L13). The docs give no default cross build host for cargo, because no cargo cross build has been executed yet (S18).
 
-Any other key, or a libc feature on darwin or windows → 65 at validate. Linux without a libc feature means gnu (the cargo-dist default). `libc_lint` (inside `ocx package create`) verifies the built binary against `os.features`, unchanged.
+Any other key, or a libc feature on darwin or windows → 65 at validate. Linux without a libc feature means gnu (the cargo-dist default). `libc_lint` (inside `ocx package create`) verifies the built binary against `os.features`, unchanged. A bare Linux key with `libc_lint` on is refused at validate (65), because the build links glibc and create would refuse the bundle after the build; this resolves issue 132.
 
 ### Moved: the GitHub renderer delta (C9)
 
