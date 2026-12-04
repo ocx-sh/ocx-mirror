@@ -86,15 +86,10 @@ pub async fn build_pylock_plan_entries(
 /// published version's registry identity is its bare `X.Y.Z` cascade tag (the
 /// same relation `filter::filter_versions` relies on for the archive path).
 ///
-/// That identity is only ever there because the env push writes it
-/// unconditionally: `push.rs`'s env loop gates `--cascade` on
-/// `Version::parse(version).is_some()` and on nothing in this run having
-/// failed — it does **not** consult `spec.cascade.enabled`. Were that gate
-/// ever to honor `cascade: false`, a stamped env mirror would publish
-/// `X.Y.Z_<stamp>` tags only, neither the `version_map` lookup nor the
-/// `all_tags` check below would recognise the release as published, and every
-/// run would republish every version. Dedup would then have to key on the
-/// stamped tags' release cores instead of on the bare version.
+/// That identity is there once the env push cascades. A run that ends partial
+/// withholds the cascade and publishes only `X.Y.Z_<stamp>`; the next run
+/// finds that stamped tag through `VersionPlatformMap::published_tag`, builds
+/// only the missing keys and reuses its tag, as the archive path does.
 pub fn build_env_plan_entries(
     spec: &MirrorSpec,
     lock: &Pylock,
@@ -128,6 +123,10 @@ pub fn build_env_plan_entries(
     // PEP 440-aware `version_map`; deferred (not blocking — publishes are
     // idempotent).
     let check_version = Version::parse(app_version);
+    // A partial run published only a stamped tag; backfill into it rather than stamping anew.
+    let published = check_version
+        .as_ref()
+        .map(|v| version_map.published_tag(v).unwrap_or(v));
 
     let mut missing_platforms: Vec<String> = Vec::new();
     let mut assets = Vec::new();
@@ -138,10 +137,7 @@ pub fn build_env_plan_entries(
         if !spec.platform_applies(app_version, &base) {
             continue;
         }
-        if check_version
-            .as_ref()
-            .is_some_and(|version| version_map.has(version, platform))
-        {
+        if published.is_some_and(|version| version_map.has(version, platform)) {
             continue; // already published for this full key (os_features included)
         }
 
@@ -186,8 +182,8 @@ pub fn build_env_plan_entries(
     // (un-timestamped) tag already on the registry means some platform was
     // published before, so a shorter missing-set than the declared count is a
     // backfill, not a first publish.
-    let version_on_registry = Version::parse(app_version)
-        .is_some_and(|v| all_tags.iter().any(|t| Version::parse(t).is_some_and(|tv| tv == v)));
+    let version_on_registry =
+        published.is_some_and(|v| all_tags.iter().any(|t| Version::parse(t).is_some_and(|tv| &tv == v)));
     let kind = if version_on_registry && declared_platform_count > missing_platforms.len() {
         PlanVersionKind::BackfillPartial
     } else {
@@ -195,7 +191,10 @@ pub fn build_env_plan_entries(
     };
 
     Ok(vec![PlanVersionEntry {
-        version: normalizer::env_version_tag(app_version, build_ts),
+        version: match (&check_version, published) {
+            (Some(bare), Some(tag)) if tag != bare => tag.to_string(),
+            _ => normalizer::env_version_tag(app_version, build_ts),
+        },
         platforms: missing_platforms,
         kind,
         source_version: app_version.to_string(),
@@ -242,9 +241,10 @@ pub fn select_pypi_candidates<'a>(
         .filter(|info| bounds.admits(&info.version))
         .filter(|info| {
             let tag_version = Version::parse(&info.version);
+            let tag_version = tag_version.as_ref().map(|v| version_map.published_tag(v).unwrap_or(v));
             wheels_keys.iter().any(|&platform| {
                 spec.platform_applies(&info.version, &spec::base_platform_key(platform))
-                    && match &tag_version {
+                    && match tag_version {
                         Some(v) => !version_map.has(v, platform),
                         // Unparseable tag: cannot be in the Version-keyed
                         // map, so treat as outstanding.

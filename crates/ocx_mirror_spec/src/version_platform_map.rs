@@ -63,6 +63,22 @@ impl VersionPlatformMap {
         self.entries.get(version).is_some_and(|ps| ps.contains(platform))
     }
 
+    /// The tag under which `release` is published: `release` itself when the
+    /// bare tag exists, else its newest stamped sibling (`release_<stamp>`).
+    ///
+    /// A partial run publishes only the stamped tag and withholds the cascade, so
+    /// the bare tag is absent. Only the newest stamp counts: the cascade repair
+    /// reads one tag's index.
+    pub fn published_tag(&self, release: &Version) -> Option<&Version> {
+        if let Some((key, _)) = self.entries.get_key_value(release) {
+            return Some(key);
+        }
+        self.entries
+            .keys()
+            .filter(|k| k.has_build() && k.parent().as_ref() == Some(release))
+            .max()
+    }
+
     /// Versions suitable for cascade blocker computation.
     ///
     /// Excludes rolling tags (major-only like `3`, minor-only like `3.28`)
@@ -171,5 +187,42 @@ mod tests {
         assert!(map.has(&v, &platform("linux/amd64")));
         assert!(map.has(&v, &platform("darwin/arm64")));
         assert!(!map.has(&v, &platform("windows/amd64")));
+    }
+
+    #[test]
+    fn published_tag_prefers_the_bare_tag() {
+        let mut map = VersionPlatformMap::default();
+        map.add(version("3.28.1"), platform("linux/amd64"));
+        map.add(version("3.28.1_b1"), platform("linux/amd64"));
+
+        assert_eq!(map.published_tag(&version("3.28.1")), Some(&version("3.28.1")));
+    }
+
+    #[test]
+    fn published_tag_finds_a_lone_stamped_tag() {
+        let mut map = VersionPlatformMap::default();
+        map.add(version("3.28.1_b1"), platform("linux/amd64"));
+
+        assert_eq!(map.published_tag(&version("3.28.1")), Some(&version("3.28.1_b1")));
+    }
+
+    #[test]
+    fn published_tag_picks_the_newest_stamp() {
+        let mut map = VersionPlatformMap::default();
+        map.add(version("3.28.1_20260101"), platform("linux/amd64"));
+        map.add(version("3.28.1_20260202"), platform("linux/amd64"));
+
+        assert_eq!(map.published_tag(&version("3.28.1")), Some(&version("3.28.1_20260202")));
+    }
+
+    #[test]
+    fn published_tag_is_none_without_a_match_and_ignores_rolling_tags() {
+        let mut map = VersionPlatformMap::default();
+        assert_eq!(map.published_tag(&version("3.28.1")), None);
+        map.add(version("3.28"), platform("linux/amd64"));
+        map.add(version("3"), platform("linux/amd64"));
+        map.add(version("3.28.2_b1"), platform("linux/amd64"));
+
+        assert_eq!(map.published_tag(&version("3.28.1")), None);
     }
 }

@@ -108,7 +108,12 @@ pub fn filter_versions(
             None => v.version.clone(),
         };
         let version = Version::parse(&check_tag).expect("mirror versions must be valid");
-        v.platforms.retain(|pa| !existing.has(&version, &pa.platform));
+        // A partial run published only a stamped tag; reuse it instead of stamping anew.
+        let published = existing.published_tag(&version).unwrap_or(&version);
+        v.platforms.retain(|pa| !existing.has(published, &pa.platform));
+        if published != &version {
+            v.normalized_version = published.to_string();
+        }
         !v.platforms.is_empty()
     });
 
@@ -936,6 +941,99 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].platforms.len(), 1);
         assert_eq!(result[0].platforms[0].platform, platform("darwin/arm64"));
+    }
+
+    #[test]
+    fn stamped_only_partial_backfills_into_the_stamped_tag() {
+        let versions = vec![rv_multi("1.0.0", "1.0.0_new", &["linux/amd64", "darwin/arm64"])];
+        let existing = existing(&[("1.0.0_old", "linux/amd64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].platforms.len(), 1);
+        assert_eq!(result[0].platforms[0].platform, platform("darwin/arm64"));
+        assert_eq!(result[0].normalized_version, "1.0.0_old");
+    }
+
+    #[test]
+    fn stamped_tag_holding_every_platform_drops_the_version() {
+        let versions = vec![rv_multi("1.0.0", "1.0.0_new", &["linux/amd64", "darwin/arm64"])];
+        let existing = existing(&[("1.0.0_old", "linux/amd64"), ("1.0.0_old", "darwin/arm64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn bare_tag_wins_over_stamped_siblings() {
+        let versions = vec![rv_multi("1.0.0", "1.0.0_new", &["linux/amd64", "darwin/arm64"])];
+        let existing = existing(&[("1.0.0", "linux/amd64"), ("1.0.0_old", "darwin/arm64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].platforms[0].platform, platform("darwin/arm64"));
+        assert_eq!(result[0].normalized_version, "1.0.0_new");
+    }
+
+    #[test]
+    fn newest_stamped_tag_is_reused() {
+        let versions = vec![rv_multi("1.0.0", "1.0.0_new", &["linux/amd64", "darwin/arm64"])];
+        let existing = existing(&[("1.0.0_20260101", "linux/amd64"), ("1.0.0_20260202", "darwin/arm64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].platforms[0].platform, platform("linux/amd64"));
+        assert_eq!(result[0].normalized_version, "1.0.0_20260202");
+    }
+
+    #[test]
+    fn variant_stamped_tag_does_not_satisfy_the_default_variant_nor_the_reverse() {
+        let default_run = vec![rv("1.0.0", "1.0.0_new", false)];
+        let debug_published = existing(&[("debug-1.0.0_old", "linux/amd64")]);
+        let result = filter_versions(
+            default_run,
+            &[],
+            false,
+            None,
+            &bounds(None, None),
+            &debug_published,
+            false,
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].normalized_version, "1.0.0_new");
+
+        let debug_run = vec![rv_variant("1.0.0", "debug-1.0.0_new", "debug")];
+        let default_published = existing(&[("1.0.0_old", "linux/amd64")]);
+        let result = filter_versions(
+            debug_run,
+            &[],
+            false,
+            None,
+            &bounds(None, None),
+            &default_published,
+            false,
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].normalized_version, "debug-1.0.0_new");
+    }
+
+    #[test]
+    fn variant_stamped_tag_is_reused_by_its_variant() {
+        let versions = vec![rv_variant("1.0.0", "debug-1.0.0_new", "debug")];
+        let existing = existing(&[("debug-1.0.0_old", "linux/amd64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn prerelease_stamped_tag_does_not_satisfy_the_release() {
+        let versions = vec![rv("1.0.0", "1.0.0_new", false)];
+        let existing = existing(&[("1.0.0-rc1_old", "linux/amd64")]);
+
+        let result = filter_versions(versions, &[], false, None, &bounds(None, None), &existing, false);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].normalized_version, "1.0.0_new");
     }
 
     #[test]

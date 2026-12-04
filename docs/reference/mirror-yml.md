@@ -1111,6 +1111,8 @@ versions:
 | `date` | `3.28.0_20260310` | Unique per build-day (UTC `YYYYMMDD`). |
 | `none` | `3.28.0` | Bare version tag. Re-published in place on every rebuild. |
 
+A partial run publishes only its stamped tag. The next run backfills the missing platforms into that same stamped tag instead of stamping a new one, so no platform is built twice. When the backfill completes the version, the cascade writes the bare `X.Y.Z` and the rolling tags.
+
 Pre-releases keep their identifier: `3.28.0-rc1` → `3.28.0-rc1_20260310142359`. A version that already carries a build suffix is rejected rather than double-stamped.
 
 !!! warning "The garbage-collection hazard of `build_timestamp: none`"
@@ -1725,7 +1727,9 @@ A run that published nothing makes no call at all.
 
 **Partially published versions:**
 
-A rolling alias — `latest`, `X`, `X.Y` — means "the best build of this line", so it has to resolve to a complete platform set. A version any platform of which failed never gets one: the push job decides every `(version, platform)` pair *before* it pushes anything, and passes `--cascade` only once every platform of that version is green. The green platforms of a partial version publish under the **exact version tag** `X.Y.Z` alone.
+A rolling alias — `latest`, `X`, `X.Y` — means "the best build of this line", so it has to resolve to a complete platform set. A version any platform of which failed never gets one: the push job decides every `(version, platform)` pair *before* it pushes anything, and passes `--cascade` only once every platform of that version is green. The green platforms of a partial version publish under the **exact version tag** alone: `X.Y.Z`, or `X.Y.Z_<stamp>` under the default `build_timestamp`.
+
+Under a stamped `build_timestamp`, the next run finds the newest stamped tag of that version and builds only the platforms it lacks. It pushes them into that same tag, so platform manifest digests do not change. The index digest of that tag does change, because the index gains entries. Only the newest stamped tag counts: platforms are never merged across stamps.
 
 When the version is whole, **every** one of its pushes carries `--cascade` — not just the last. A cascade push merges its own platform into each rolling tag and leaves every other platform's entry on that tag exactly as it found it, so cascading once per version would strand the remaining platforms on `X.Y.Z` and leave each alias still pointing at the *previous* version for them. `latest` would become a mixed-version index and those platforms would never advance.
 
