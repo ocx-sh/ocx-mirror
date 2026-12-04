@@ -82,7 +82,18 @@ fn relative(path: &Path, root: &str) -> Result<PathBuf, CargoSourceError> {
     let mut rel = PathBuf::new();
     for c in parts {
         match c {
-            Component::Normal(p) => rel.push(p),
+            Component::Normal(p) => {
+                // Windows strips trailing dots/spaces, reads `:` as a stream and `\` as a separator, so such a
+                // name lands as `.cargo` or `rust-toolchain.toml` past the root filter; non-UTF-8 would skip it.
+                if p.to_str()
+                    .is_none_or(|s| s.ends_with(['.', ' ']) || s.contains([':', '\\']))
+                {
+                    return Err(malformed(format!(
+                        "crate entry {path:?} has a component Windows resolves to another name"
+                    )));
+                }
+                rel.push(p);
+            }
             _ => return Err(malformed(format!("crate entry {path:?} escapes {root}/"))),
         }
     }

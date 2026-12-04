@@ -286,6 +286,55 @@ fn a_case_variant_root_manifest_or_lock_is_malformed() {
     }
 }
 
+/// Entries a Windows build leg would create under another name (trailing dot or
+/// space, `:` stream syntax); scan and unpack must both refuse them.
+#[test]
+fn a_component_windows_resolves_to_another_name_is_malformed() {
+    let dir = |n: &str| entry(&format!("foo-1.2.3/{n}"), EntryType::Directory, b"");
+    let bad: [(&str, Vec<u8>); 8] = [
+        (".cargo./config.toml", file("foo-1.2.3/.cargo./config.toml", b"x")),
+        (r".cargo\config.toml", file(r"foo-1.2.3/.cargo\config.toml", b"x")),
+        (".cargo /config.toml", file("foo-1.2.3/.cargo /config.toml", b"x")),
+        (".cargo./ (dir entry)", dir(".cargo./")),
+        ("rust-toolchain.toml.", file("foo-1.2.3/rust-toolchain.toml.", b"x")),
+        (
+            "rust-toolchain.toml::$DATA",
+            file("foo-1.2.3/rust-toolchain.toml::$DATA", b"x"),
+        ),
+        ("src/a./b.rs", file("foo-1.2.3/src/a./b.rs", b"x")),
+        ("src/x:y.rs", file("foo-1.2.3/src/x:y.rs", b"x")),
+    ];
+    for (label, e) in bad {
+        let mut entries = good();
+        entries.push(e);
+        let bytes = crate_of(&entries);
+        let err = scan_err(&bytes, &Limits::DEFAULT);
+        assert!(
+            matches!(&err, CargoSourceError::Malformed(m) if m.contains("another name")),
+            "scan {label}: {err:?}"
+        );
+        let dest = tempfile::tempdir().unwrap();
+        let err = unpack(&bytes, &name(), &ver(), dest.path(), &Limits::DEFAULT).unwrap_err();
+        assert!(
+            matches!(&err, CargoSourceError::Malformed(m) if m.contains("another name")),
+            "unpack {label}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn ordinary_dots_and_spaces_in_names_still_unpack() {
+    let mut e = good();
+    e.push(file("foo-1.2.3/src/my file.v2.rs", b"x"));
+    e.push(file("foo-1.2.3/.github/workflows/ci.yml", b"x"));
+    e.push(file("foo-1.2.3/.gitignore", b"x"));
+    let dest = tempfile::tempdir().unwrap();
+    unpack(&crate_of(&e), &name(), &ver(), dest.path(), &Limits::DEFAULT).unwrap();
+    for p in ["src/my file.v2.rs", ".github/workflows/ci.yml", ".gitignore"] {
+        assert!(dest.path().join(p).is_file(), "{p}");
+    }
+}
+
 #[test]
 fn unpack_refuses_the_same_violations_and_writes_nothing_outside_dest() {
     let outer = tempfile::tempdir().unwrap();
