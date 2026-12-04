@@ -877,7 +877,7 @@ Each platform key maps to one Rust target triple. Any other key, or a libc featu
 | `windows/amd64` | `x86_64-pc-windows-msvc` | `windows-2025` |
 | `windows/arm64` | `aarch64-pc-windows-msvc` | `windows-11-arm` |
 
-The test runner is also the build host unless a [`build.runner`](#build-host) names another. No cargo cross build has been executed end to end yet, so no default cross build host is suggested. Write a Linux key with its libc: `+libc.glibc` or `+libc.musl`. A bare Linux key builds the gnu triple, and with [`libc_lint`](#libc-lint) on, package creation refuses a binary that links glibc under it. For crates with no C dependencies, `+libc.musl` keys give binaries that do not depend on the host glibc. Windows builds link the C runtime statically.
+The test runner is also the build host unless a [`build.runner`](#build-host) names another. No cargo cross build has been executed end to end yet, so no default cross build host is suggested. Write a Linux key with its libc: `+libc.glibc` or `+libc.musl`. A bare Linux key builds the gnu triple, so the spec is refused at load (exit 65) unless the key carries a libc feature or [`libc_lint`](#libc-lint) is `false`. For crates with no C dependencies, `+libc.musl` keys give binaries that do not depend on the host glibc. Windows builds link the C runtime statically.
 
 ## `bin_scan` {#bin-scan}
 

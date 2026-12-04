@@ -149,7 +149,42 @@ fn every_triple_keyed_platform_of_the_table_is_accepted() {
         "darwin/amd64",
         "windows/arm64",
     ] {
+        let yaml = VALID
+            .replacen("linux/amd64+libc.musl", key, 1)
+            .replacen("tests:", "libc_lint: false\ntests:", 1);
+        assert!(errors_in(Path::new("."), &yaml).is_empty(), "{key}");
+    }
+}
+
+#[test]
+fn a_bare_linux_key_with_the_libc_lint_on_is_refused() {
+    let yaml = VALID.replacen("linux/amd64+libc.musl", "linux/amd64", 1);
+    let errors = errors_in(Path::new("."), &yaml);
+    assert_one(&errors, "'linux/amd64'");
+    assert_one(&errors, "+libc.glibc");
+    assert_one(&errors, "+libc.musl");
+    assert_one(&errors, "libc_lint: false");
+}
+
+#[test]
+fn a_bare_linux_key_is_accepted_with_the_libc_lint_off() {
+    let yaml =
+        VALID
+            .replacen("linux/amd64+libc.musl", "linux/arm64", 1)
+            .replacen("tests:", "libc_lint: false\ntests:", 1);
+    assert!(errors_in(Path::new("."), &yaml).is_empty());
+}
+
+#[test]
+fn libc_suffixed_linux_keys_pass_with_the_libc_lint_on() {
+    for key in ["linux/amd64+libc.glibc", "linux/arm64+libc.musl"] {
         let yaml = VALID.replacen("linux/amd64+libc.musl", key, 1);
         assert!(errors_in(Path::new("."), &yaml).is_empty(), "{key}");
     }
+}
+
+#[test]
+fn darwin_and_windows_keys_are_unaffected_by_the_libc_rule() {
+    let yaml = VALID.replacen("linux/amd64+libc.musl", "windows/amd64", 1);
+    assert!(errors_in(Path::new("."), &yaml).is_empty());
 }

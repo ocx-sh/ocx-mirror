@@ -17,6 +17,7 @@ build:
 cascade: true
 build_timestamp: none
 
+libc_lint: false
 tests:
   - name: version
     command: rg --version

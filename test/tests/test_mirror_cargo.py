@@ -77,6 +77,7 @@ def write_spec(
     cargo: str = "",
     build: str = "",
     min_version: str | None = VERSION,
+    libc_lint: bool = False,
 ) -> Path:
     """A cargo mirror spec against the harness registry and the local index."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -92,7 +93,7 @@ source:
   type: cargo
   crate: {crate}
   index: "{index}"
-{cargo}{build}libc_lint: false
+{cargo}{build}libc_lint: {str(libc_lint).lower()}
 cascade: true
 build_timestamp: none
 {floor}tests:
@@ -330,6 +331,32 @@ def test_plan_of_a_lib_only_crate_exits_65(chain: Chain) -> None:
 
     assert result.returncode == 65, result.stderr
     assert "no bin targets" in result.stderr, result.stderr
+
+
+def test_plan_of_a_bare_linux_key_with_the_libc_lint_on_exits_65(chain: Chain, host: str) -> None:
+    """Issue 132: a bare Linux key builds glibc, so the spec is refused at load, before any build."""
+    spec = chain.spec_for(f"m_{uuid4().hex[:8]}_bare", platforms=(host,), libc_lint=True)
+
+    result = chain.runner().run("package", "pipeline", "plan", "--spec", str(spec), "--format", "json", check=False)
+
+    assert result.returncode == 65, result.stderr
+    assert "+libc.glibc" in result.stderr, result.stderr
+
+
+def test_a_glibc_keyed_linux_build_passes_package_creation_with_the_libc_lint_on(
+    chain: Chain, host: str, tmp_path: Path
+) -> None:
+    """Issue 132: the `+libc.glibc` key with the lint on plans, builds and bundles."""
+    key = f"{host}+libc.glibc"
+    spec = chain.spec_for(f"m_{uuid4().hex[:8]}_glibc", platforms=(key,), libc_lint=True)
+    plan, _ = make_plan(chain.runner(), spec, tmp_path / "plan.json")
+    version = json.loads(plan.read_text())["versions"][0]["version"]
+    bundles = tmp_path / "bundles"
+
+    result = prepare(chain.runner(), spec, plan, version, tmp_path / "w", key, bundles=bundles)
+
+    assert result.returncode == 0, result.stderr
+    assert list(bundles.glob("bundle-*.tar.xz")), sorted(p.name for p in bundles.iterdir())
 
 
 # ---------------------------------------------------------------------------

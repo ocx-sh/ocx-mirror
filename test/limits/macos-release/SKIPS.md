@@ -75,4 +75,6 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_mirror_cargo.test_requires_toolchain_is_accepted_by_prepare_and_push: darwin: the cargo module runs on linux only
 - tests.test_mirror_cargo.test_two_legs_reporting_different_rustc_lines_publish_cargo_rustc_mixed: darwin: the cargo module runs on linux only
 - tests.test_mirror_cargo.test_a_backfilled_platform_built_with_other_options_turns_the_disagreeing_annotation_mixed: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_plan_of_a_bare_linux_key_with_the_libc_lint_on_exits_65: darwin: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_glibc_keyed_linux_build_passes_package_creation_with_the_libc_lint_on: darwin: the cargo module runs on linux only
 - tests.test_harness_cargo_index.test_config_index_line_and_crate_are_served_over_https_with_the_ca: openssl -addext is not verified on this lane (the cargo index fixture skips without a usable `openssl`)

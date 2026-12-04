@@ -1,0 +1,14 @@
+# expect: platforms: 'linux/amd64' is a bare Linux key
+# expect: libc_lint: false
+name: tool
+target:
+  registry: ocx.sh
+  repository: tool
+source:
+  type: cargo
+platforms:
+  linux/amd64:
+    runner: ubuntu-24.04
+tests:
+  - name: version
+    command: tool --version

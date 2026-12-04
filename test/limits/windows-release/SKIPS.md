@@ -85,6 +85,8 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_mirror_cargo.test_requires_toolchain_is_accepted_by_prepare_and_push: win32: the cargo module runs on linux only
 - tests.test_mirror_cargo.test_two_legs_reporting_different_rustc_lines_publish_cargo_rustc_mixed: win32: the cargo module runs on linux only
 - tests.test_mirror_cargo.test_a_backfilled_platform_built_with_other_options_turns_the_disagreeing_annotation_mixed: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_plan_of_a_bare_linux_key_with_the_libc_lint_on_exits_65: win32: the cargo module runs on linux only
+- tests.test_mirror_cargo.test_a_glibc_keyed_linux_build_passes_package_creation_with_the_libc_lint_on: win32: the cargo module runs on linux only
 - tests.test_mirror_build_command.test_the_command_build_runs_validate_check_plan_prepare_push_and_publishes_the_installed_binary: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_check_plans_a_command_build_spec_and_exits_zero: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
 - tests.test_mirror_build_command.test_a_recipe_failing_on_one_platform_records_missing_bundle_and_withholds_the_cascade: windows: a `#!/bin/sh` stub on PATH cannot be spawned by name
