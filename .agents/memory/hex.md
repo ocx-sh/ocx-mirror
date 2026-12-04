@@ -133,3 +133,9 @@ research-axes:
   `satellite:verify` refuses any mirror manifest naming `ocx_store` → a small rules_rs patch. A
   `workflow_dispatch` workflow cannot be dispatched before it exists on main → readiness gets a
   `run-readiness` label trigger for the pre-merge green.
+- Active plan 2026-12-03: `.claude/state/plans/plan_build_legs.md` (tier high, built from settled
+  `adr_build_legs.md` + `adr_cargo_source_kind.md`; contract wave + 10 pipelines in 5 waves;
+  critical path CW → P3 → P4 → P6 → P9 → P10 → E2E runbook). Plan force-added (`.claude/state/` is
+  gitignored); `/hex-finalize` drops it. Learned: fleet ids for build tools are
+  `ocx.sh/ziglang/zig`, `ocx.sh/kitware/cmake`, `ocx.sh/ninja-build/ninja`, `ocx.sh/astral-sh/uv`;
+  `ocx-sh/e2e-mirror` cases live on `hex/signing-dogfood-mirror` with a stub per workflow on `main`.
