@@ -431,7 +431,7 @@ pub fn report_registry_sync(report: &RegistrySyncReport, format: OutputFormat, p
             // `estimated_bytes`'s own `Serialize` — this plain rendering is
             // the one place `human_bytes` applies.
             if let Some(bytes) = report.estimated_bytes {
-                println!("estimated transfer: {}", human_bytes(bytes as i64));
+                println!("estimated transfer: {}", human_bytes(bytes));
             }
         }
     }
