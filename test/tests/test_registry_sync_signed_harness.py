@@ -56,7 +56,7 @@ def test_a_clean_signed_tree_is_accepted_under_enforce(
     result = signed_upstream.client_check()
     assert result.returncode == 0, result.stderr
     assert signed_upstream.signature_path.is_file()
-    assert "expires" in json.loads(signed_upstream.catalog_path.read_text())
+    assert "expires_at" in json.loads(signed_upstream.catalog_path.read_text())
     assert any(
         request.endswith(SIGNATURE) for request in signed_upstream.server.requests
     )
@@ -111,7 +111,7 @@ def test_resigning_moves_expires_down_and_up_and_stays_accepted(
     signed_upstream: SignedUpstream,
 ) -> None:
     def expires() -> str:
-        return json.loads(signed_upstream.catalog_path.read_text())["expires"]
+        return json.loads(signed_upstream.catalog_path.read_text())["expires_at"]
 
     thirty = expires()
     signed_upstream.resign(expires_in_days=10)

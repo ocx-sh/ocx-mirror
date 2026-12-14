@@ -260,7 +260,7 @@ async fn an_expires_more_than_400_days_ahead_is_invalid() {
 async fn a_signed_body_that_is_not_a_catalog_is_invalid() {
     let world = World::new();
     let key = Key::generate();
-    let bytes = br#"{"packages":{},"expires":"2030-06-11T00:00:00Z"}"#.to_vec();
+    let bytes = br#"{"packages":{},"expires_at":"2030-06-11T00:00:00Z"}"#.to_vec();
     let bundle = key.sign(&bytes, REGISTRY).await;
     assert_refuted(judged(&world, &key, &bytes, bundle).await, Refutation::Invalid);
 }

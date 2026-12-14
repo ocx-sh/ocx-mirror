@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use ocx_index::IndexStore;
+use ocx_index::{CatalogDocument, IndexStore};
 use ocx_mirror_error::MirrorError;
 
 use super::cache::{self, ServedRecord};
@@ -854,12 +854,12 @@ pub async fn renewal_due(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(io_error("read the served catalog", &catalog, &error)),
     };
-    let expires = serde_json::from_slice::<serde_json::Value>(&bytes)
+    // The library type owns the wire key (`expires_at`); a body it cannot read is due.
+    let expires = serde_json::from_slice::<CatalogDocument>(&bytes)
         .ok()
-        .and_then(|catalog| catalog.get("expires")?.as_str().map(str::to_owned))
-        .and_then(|expires| DateTime::parse_from_rfc3339(&expires).ok());
+        .and_then(|catalog| catalog.expires);
     let half_lifetime = chrono::Duration::hours(i64::from(index_expires_in_days) * 12);
-    Ok(expires.is_none_or(|expires| expires.with_timezone(&Utc) - now < half_lifetime))
+    Ok(expires.is_none_or(|expires| expires - now < half_lifetime))
 }
 
 /// Remove a stale `c/index.json.sigstore.json` from the served subtree before

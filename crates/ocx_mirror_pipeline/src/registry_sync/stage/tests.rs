@@ -66,7 +66,7 @@ fn serve_catalog_expiring(output: &Path, now: DateTime<Utc>, days: Option<i64>) 
     std::fs::create_dir_all(&tree).expect("tree");
     let body = match days {
         Some(days) => format!(
-            r#"{{"format_version":1,"packages":{{}},"expires":"{}"}}"#,
+            r#"{{"format_version":1,"packages":{{}},"expires_at":"{}"}}"#,
             (now + chrono::Duration::days(days)).format("%Y-%m-%dT%H:%M:%SZ")
         ),
         None => "not json".to_string(),
@@ -716,7 +716,7 @@ async fn a_catalog_without_a_usable_expiry_is_due_and_an_unreadable_tree_is_an_e
     fs::create_dir_all(&c).expect("c");
     fs::write(c.join("index.json"), br#"{"format_version":1,"packages":{}}"#).expect("no expiry");
     assert!(renewal_due(directory.path(), "up", now, 30).await.expect("no expires"));
-    fs::write(c.join("index.json"), br#"{"expires":"soon"}"#).expect("bad expiry");
+    fs::write(c.join("index.json"), br#"{"format_version":1,"expires_at":"soon"}"#).expect("bad expiry");
     assert!(renewal_due(directory.path(), "up", now, 30).await.expect("malformed"));
 
     let blocked = tempfile::tempdir().expect("tempdir");
