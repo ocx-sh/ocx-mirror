@@ -186,7 +186,7 @@ fn build_announce_args_from_registry_is_additive_and_never_replacing_tags() {
 
 /// `--dry-run` must not be able to open a pull request.
 ///
-/// `--out` and `--fork` are mutually exclusive on the `ocx` side, so
+/// `--output` and `--fork` are mutually exclusive on the `ocx` side, so
 /// emitting both would fail the call outright; emitting `--fork` alone
 /// would make a "dry" run write to the index for real.
 #[test]
@@ -203,7 +203,7 @@ fn build_announce_args_dry_run_writes_out_instead_of_opening_a_pull_request() {
             "announce",
             "bazelbuild/bazelisk",
             "--tags-from-registry",
-            "--out",
+            "--output",
             "/tmp/announce-out",
             "--index-repo",
             "ocx-sh/index",
@@ -275,7 +275,7 @@ fn build_announce_args_gitlab_job_token_shape_has_no_fork_and_names_forge_and_tr
         "`--package` is the deprecated spelling, deleted in ocx 0.7; got: {args:?}",
     );
 
-    // A dry run of the same spec: `ocx` refuses `--transport` beside `--out`
+    // A dry run of the same spec: `ocx` refuses `--transport` beside `--output`
     // (exit 64 — a local write opens no request), while `--forge` still
     // decides which API the entry is rebuilt from. Probed against the real
     // binary; the shape is pinned here so the dry run stays runnable.

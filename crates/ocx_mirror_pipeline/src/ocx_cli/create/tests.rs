@@ -111,10 +111,29 @@ async fn tags_resolve_remotely_unless_the_operator_pins_resolution_locally() {
             (state_key, None),
         ]);
         assert_eq!(
-            resolves_tags_remotely(),
+            resolves_tags_remotely().unwrap(),
             remote,
             "OCX_OFFLINE={offline:?} OCX_FROZEN={frozen:?}",
         );
+    }
+}
+
+/// A value `ocx` would refuse with exit 78 fails the run here too, naming the
+/// variable, instead of reading as unset and resolving remotely.
+#[tokio::test]
+async fn an_unreadable_offline_or_frozen_value_is_an_error_naming_the_variable() {
+    let (frozen_key, offline_key) = (ocx_env::OCX_FROZEN.name, ocx_env::OCX_OFFLINE.name);
+    let state_key = ocx_env::__OCX_ENV_STATE.name;
+
+    let _lock = ocx_mirror_test_support::OCX_ENV_LOCK.lock().await;
+    for (offline, frozen, key) in [(Some("maybe"), None, offline_key), (None, Some("maybe"), frozen_key)] {
+        let _env = ocx_mirror_test_support::EnvRestore::set(&[
+            (offline_key, offline),
+            (frozen_key, frozen),
+            (state_key, None),
+        ]);
+        let error = resolves_tags_remotely().expect_err("an invalid boolean is refused");
+        assert!(error.to_string().contains(key), "{error} must name {key}");
     }
 }
 
@@ -179,7 +198,7 @@ async fn an_inherited_narrowing_resolves_tags_locally() {
             (frozen_key, None),
             (state_key, Some(&value)),
         ]);
-        assert_eq!(resolves_tags_remotely(), remote, "narrowing: {label}");
+        assert_eq!(resolves_tags_remotely().unwrap(), remote, "narrowing: {label}");
     }
 }
 
@@ -208,7 +227,7 @@ async fn an_unreadable_state_resolves_remotely_unless_its_header_narrows() {
             (frozen_key, None),
             (state_key, Some(&value)),
         ]);
-        assert_eq!(resolves_tags_remotely(), remote, "{label}");
+        assert_eq!(resolves_tags_remotely().unwrap(), remote, "{label}");
     }
 }
 
@@ -225,7 +244,7 @@ async fn the_mirrors_own_offline_wins_over_an_unnarrowed_state() {
         (frozen_key, None),
         (state_key, Some(&value)),
     ]);
-    assert!(!resolves_tags_remotely());
+    assert!(!resolves_tags_remotely().unwrap());
 }
 
 /// ocx derives the sidecar from the bundle name; the mirror has to read it back

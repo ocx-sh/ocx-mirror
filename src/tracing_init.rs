@@ -8,8 +8,8 @@
 //! never calls (`with_filter`, `with_console_filter`, `with_console_events`,
 //! `console_events`, `init`) and `build_env_filter`'s `extra_name` /
 //! `extra_filter` parameters dropped. Copied rather than rewritten because
-//! the `OCX_LOG_CONSOLE` → `OCX_LOG` → `RUST_LOG` → INFO cascade is a
-//! contract shared with `ocx`, and its asymmetric predicate (`OCX_LOG*`
+//! the `OCX_LOG_CONSOLE` → `OCX_LOG_LEVEL` → `RUST_LOG` → INFO cascade is a
+//! contract shared with `ocx`, and its asymmetric predicate (`OCX_LOG_*`
 //! honoured on merely being set, `RUST_LOG` only when non-empty) is the kind
 //! of rule a paraphrase breaks silently.
 //!
@@ -23,7 +23,7 @@
 //! this file is deleted on the first submodule bump that carries it.
 //!
 //! Deciding *what* gets logged and *where it is written* is an application
-//! concern: the verbosity flag is clap vocabulary, the `OCX_LOG` cascade is
+//! concern: the verbosity flag is clap vocabulary, the `OCX_LOG_*` cascade is
 //! this binary's contract, and only a process that owns `main` may install a
 //! global subscriber at all. So the console library paints and suspends, and
 //! the wiring that turns it into a `tracing_subscriber` layer lives here.
@@ -107,7 +107,7 @@ impl From<LogLevel> for tracing_subscriber::filter::LevelFilter {
 /// Tracing subscriber configuration for this binary.
 ///
 /// Supports the following environment variable cascade for log filtering:
-/// `OCX_LOG_CONSOLE` → `OCX_LOG` → `RUST_LOG` → default level (INFO).
+/// `OCX_LOG_CONSOLE` → `OCX_LOG_LEVEL` → `RUST_LOG` → default level (INFO).
 ///
 /// # Usage
 ///
@@ -171,9 +171,9 @@ impl LogSettings {
 
     /// Build an `EnvFilter` using the OCX env var cascade.
     ///
-    /// Checks in order: `OCX_LOG_CONSOLE` → `OCX_LOG` → `RUST_LOG` → default
+    /// Checks in order: `OCX_LOG_CONSOLE` → `OCX_LOG_LEVEL` → `RUST_LOG` → default
     /// level. The predicate is deliberately asymmetric: `OCX_LOG_CONSOLE` and
-    /// `OCX_LOG` win on merely being set (even to the empty string), `RUST_LOG`
+    /// `OCX_LOG_LEVEL` win on merely being set (even to the empty string), `RUST_LOG`
     /// only when non-empty.
     ///
     /// A `console_level` (the `--log-level` flag) overrides the resolved
@@ -190,8 +190,8 @@ impl LogSettings {
         let builder = {
             if std::env::var("OCX_LOG_CONSOLE").is_ok() {
                 builder.with_env_var("OCX_LOG_CONSOLE")
-            } else if std::env::var("OCX_LOG").is_ok() {
-                builder.with_env_var("OCX_LOG")
+            } else if std::env::var("OCX_LOG_LEVEL").is_ok() {
+                builder.with_env_var("OCX_LOG_LEVEL")
             } else if std::env::var("RUST_LOG").map(|v| !v.is_empty()).unwrap_or(false) {
                 builder.with_env_var("RUST_LOG")
             } else {

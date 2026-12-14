@@ -40,6 +40,21 @@ async fn a_spawned_child_inherits_the_execution_state() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ocx-state-sentinel");
 }
 
+/// ocx 0.7 refuses a set `OCX_LOG` with exit 78, so a stale operator variable
+/// would fail every child; the mirror drops it at the one spawn choke point.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_ocx_log_variable_never_reaches_a_child() {
+    let _lock = ocx_mirror_test_support::OCX_ENV_LOCK.lock().await;
+    let _env = ocx_mirror_test_support::EnvRestore::set(&[("OCX_LOG", Some("debug"))]);
+
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.args(["-c", "printf %s \"${OCX_LOG-unset}\""]);
+    forward_ocx_env(&mut cmd);
+    let output = cmd.output().await.expect("spawn sh");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "unset");
+}
+
 /// A failing sign child's message reaches the operator from whichever stream
 /// carried it.
 ///

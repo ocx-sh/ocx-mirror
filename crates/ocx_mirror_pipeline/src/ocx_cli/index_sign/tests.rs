@@ -75,8 +75,8 @@ fn key_mode_names_the_key_reference_as_given_and_refuses_the_rekor_upload() {
             "--no-rekor-upload",
             "--registry",
             "ghcr.io",
-            "--expires-in-days",
-            "45",
+            "--expires-in",
+            "45d",
             "/out/.up.stage-x/up",
         ]
     );

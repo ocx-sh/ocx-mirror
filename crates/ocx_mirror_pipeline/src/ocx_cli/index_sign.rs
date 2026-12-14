@@ -88,8 +88,8 @@ pub(crate) fn index_sign_args(dir: &Path, registry: &str, expires_in_days: u32, 
     args.extend([
         OsString::from("--registry"),
         OsString::from(registry),
-        OsString::from("--expires-in-days"),
-        OsString::from(expires_in_days.to_string()),
+        OsString::from("--expires-in"),
+        OsString::from(format!("{expires_in_days}d")),
     ]);
     args.push(dir.as_os_str().to_owned());
     args

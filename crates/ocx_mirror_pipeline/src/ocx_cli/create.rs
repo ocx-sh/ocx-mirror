@@ -56,11 +56,17 @@ pub struct CreateRequest<'a> {
 /// helper) narrowing a parent ocx passed down in `__OCX_ENV_STATE`. `--frozen`
 /// refuses `--remote` outright. The child inherits all of it and applies it
 /// itself.
-pub fn resolves_tags_remotely() -> bool {
-    // A malformed value reads as unset here; the child `ocx` refuses it with its own error.
-    let on = |var: &'static ocx_env::EnvVar| var.bool_or(false).unwrap_or(false);
+///
+/// # Errors
+///
+/// [`ocx_env::InvalidEnv`] naming `OCX_OFFLINE` or `OCX_FROZEN` when it holds
+/// a value `ocx` itself refuses (exit 78); the run fails the same way instead
+/// of resolving as if the variable were unset.
+pub fn resolves_tags_remotely() -> Result<bool, ocx_env::InvalidEnv> {
+    let offline = ocx_env::OCX_OFFLINE.bool_or(false)?;
+    let frozen = ocx_env::OCX_FROZEN.bool_or(false)?;
     let inherited = ocx_config::exec_state::Inherited::from_process_env().narrowing();
-    !(on(&ocx_env::OCX_OFFLINE) || on(&ocx_env::OCX_FROZEN) || inherited.offline || inherited.frozen)
+    Ok(!(offline || frozen || inherited.offline || inherited.frozen))
 }
 
 impl CreateRequest<'_> {

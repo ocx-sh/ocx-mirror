@@ -54,7 +54,7 @@ async fn main() -> ExitCode {
     };
 
     // `None`, not `Some(Info)`: `LogSettings::build_env_filter` consults the
-    // `OCX_LOG_CONSOLE` → `OCX_LOG` → `RUST_LOG` cascade only when no console
+    // `OCX_LOG_CONSOLE` → `OCX_LOG_LEVEL` → `RUST_LOG` cascade only when no console
     // level was set, and falls back to INFO on its own when none is exported.
     // Defaulting here instead pinned the filter to INFO and made every one of
     // those variables a no-op — the state an operator hits the moment a fetch

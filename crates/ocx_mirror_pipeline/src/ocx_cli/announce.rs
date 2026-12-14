@@ -96,7 +96,7 @@ pub enum TagSource<'a> {
 /// flag set without spawning a subprocess.
 ///
 /// `out` writes the rebuilt entry to a directory instead of opening a
-/// request — `--out` excludes both `--fork` and `--transport` on the `ocx`
+/// request — `--output` excludes both `--fork` and `--transport` on the `ocx`
 /// side (a local write opens no request, so it has no fork to open from and
 /// no transport to open it through), so those two are emitted only without
 /// `out`, and `--fork` only when the spec names one: no fork means the branch
@@ -136,7 +136,7 @@ pub fn build_announce_args(
             let dir = directory
                 .to_str()
                 .ok_or_else(|| format!("announce output directory is not valid UTF-8: {}", directory.display()))?;
-            args.push("--out".to_string());
+            args.push("--output".to_string());
             args.push(dir.to_string());
         }
         None => {
@@ -243,7 +243,7 @@ pub async fn invoke_announce(
 /// one without committing anything, and those tags are as pending as a fresh
 /// run's. Only `unchanged` *and* no pull request means nothing happened.
 ///
-/// `written_paths` is populated only in `--out` mode — the root plus one object
+/// `written_paths` is populated only in `--output` mode — the root plus one object
 /// per distinct curated tag, which is the file set a real run would commit. The
 /// `--fork` path returns it empty by construction, so it is the *dry run's*
 /// only quantitative fact and never the real run's.

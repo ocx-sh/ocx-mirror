@@ -67,7 +67,11 @@ const FORWARDED_OCX_VARS: &[&str] = &[
 /// and the other root-flag narrowings are not in it: they travel in
 /// `__OCX_ENV_STATE`, which the child inherits because the mirror never clears
 /// a child's environment.
+///
+/// `OCX_LOG` is the one inherited name removed: ocx 0.7 refuses a set `OCX_LOG`
+/// with exit 78, so a stale operator variable would fail every child.
 pub fn forward_ocx_env(cmd: &mut tokio::process::Command) {
+    cmd.env_remove("OCX_LOG");
     for var in FORWARDED_OCX_VARS {
         if let Ok(val) = std::env::var(var) {
             cmd.env(var, val);
