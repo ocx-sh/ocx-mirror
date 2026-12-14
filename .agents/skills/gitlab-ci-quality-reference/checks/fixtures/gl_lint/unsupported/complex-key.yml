@@ -1,0 +1,6 @@
+# A complex mapping key (? ): the reader does not support it, so the file is not linted.
+? [a, b]
+: value
+job1:
+  script:
+    - echo one

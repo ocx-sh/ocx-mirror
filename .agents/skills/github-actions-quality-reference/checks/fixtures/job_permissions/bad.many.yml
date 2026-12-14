@@ -1,0 +1,25 @@
+name: many
+on: push
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo a
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo b
+  c:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo c
+  d:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo d
+  e:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo e

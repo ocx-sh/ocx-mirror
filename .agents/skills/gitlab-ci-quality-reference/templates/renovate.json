@@ -1,0 +1,23 @@
+{
+  "registryAliases": { "$CI_SERVER_FQDN": "gitlab.com" },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)\\.gitlab-ci\\.ya?ml$/", "/(^|/)\\.gitlab/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "component:\\s*[^/\\s]+/(?<depName>[^@\\s]+)/[^/@\\s]+@(?<currentDigest>[a-f0-9]{40})\\s+#\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+\\S*)"
+      ],
+      "datasourceTemplate": "gitlab-tags",
+      "registryUrlTemplate": "https://gitlab.com",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["gitlabci"],
+      "matchDepTypes": ["repository"],
+      "matchCurrentValue": "/^[a-f0-9]{40}$/",
+      "enabled": false
+    }
+  ]
+}

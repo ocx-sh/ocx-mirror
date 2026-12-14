@@ -1,0 +1,5 @@
+name: example-docker
+description: a Docker action whose USER and WORKDIR sit only in the builder stage
+runs:
+  using: docker
+  image: Dockerfile

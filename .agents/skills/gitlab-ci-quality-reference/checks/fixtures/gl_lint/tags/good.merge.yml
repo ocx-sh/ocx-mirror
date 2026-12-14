@@ -1,0 +1,27 @@
+# Tags arrive through a << merge, an extends chain or an extends target in another file: none is flagged.
+# Colon keys, a wrapped script item and a multi-line quoted scalar read without error.
+.base: &base
+  tags: [example-runner]
+
+.child:
+  extends: .base
+
+job1:
+  <<: *base
+  script:
+    - echo one
+      two
+
+"build:image":
+  <<: [*base]
+  script: echo x
+
+test:unit:
+  extends: .child
+  script:
+    - "echo a
+      b"
+
+job3:
+  extends: .elsewhere
+  script: [echo]

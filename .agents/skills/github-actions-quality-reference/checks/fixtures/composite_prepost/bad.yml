@@ -1,0 +1,9 @@
+name: example-composite
+description: composite actions have no post step
+runs:
+  using: composite
+  post: cleanup.sh
+  post-if: always()
+  steps:
+    - shell: bash
+      run: echo work

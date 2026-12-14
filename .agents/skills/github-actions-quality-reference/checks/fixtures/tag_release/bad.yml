@@ -1,0 +1,25 @@
+name: release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main; [ $? -eq 1 ] && exit 1
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || true
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - run: echo publish

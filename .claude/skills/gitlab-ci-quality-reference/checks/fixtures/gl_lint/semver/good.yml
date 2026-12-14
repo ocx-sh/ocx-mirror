@@ -1,0 +1,9 @@
+# The bare form: MAJOR.MINOR.PATCH with an optional pre-release part.
+variables:
+  SEMVER_TAG: '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/'
+
+release:
+  rules:
+    - if: $CI_COMMIT_TAG =~ $SEMVER_TAG
+  script:
+    - echo release

@@ -1,0 +1,44 @@
+fixtures/gljobs/bad.yml:6: deploy: bare retry
+fixtures/gljobs/bad.yml:2: deploy: deploy job without interruptible: false
+fixtures/gljobs/bad.yml:2: deploy: deploy job without timeout
+fixtures/gljobs/bad.yml:2: deploy: deploy job with retry
+fixtures/gljobs/bad.yml:2: deploy: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:13: flaky-test: retry max over 2
+fixtures/gljobs/bad.yml:15: flaky-test: retry when value outside the allow-list
+fixtures/gljobs/bad.yml:25: downstream: forward: pipeline_variables: true
+fixtures/gljobs/bad.yml:26: downstream: forward: yaml_variables: false
+fixtures/gljobs/bad.yml:20: downstream: trigger without strategy: mirror
+fixtures/gljobs/bad.yml:20: downstream: trigger without inherit: variables: false or a list
+fixtures/gljobs/bad.yml:29: '$[[ inputs.job_name ]]-apply': deploy job without interruptible: false
+fixtures/gljobs/bad.yml:29: '$[[ inputs.job_name ]]-apply': deploy job without timeout
+fixtures/gljobs/bad.yml:29: '$[[ inputs.job_name ]]-apply': deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:29: '$[[ inputs.job_name ]]-apply': environment job without resource_group (read it: a target made per pipeline needs none)
+fixtures/gljobs/bad.yml:40: default: retry on stuck_or_timeout_failure: read it (SHOULD only with a job timeout under 60 minutes and a comment that names a stuck start, GL-FLOW-32)
+fixtures/gljobs/bad.yml:42: env-only: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:42: env-only: environment job without resource_group (read it: a target made per pipeline needs none)
+fixtures/gljobs/bad.yml:50: lock-only: deploy job without interruptible: false (lock-only jobs are exempt)
+fixtures/gljobs/bad.yml:50: lock-only: deploy job without timeout (lock-only jobs are exempt)
+fixtures/gljobs/bad.yml:50: lock-only: deploy job without default-branch or tag rule (lock-only jobs are exempt)
+fixtures/gljobs/bad.yml:58: legacy: only/except: write rules: (GL-FLOW-01)
+fixtures/gljobs/bad.yml:64: pusher: deploy job without interruptible: false
+fixtures/gljobs/bad.yml:64: pusher: deploy job without timeout
+fixtures/gljobs/bad.yml:64: pusher: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:71: pages: deploy job without interruptible: false
+fixtures/gljobs/bad.yml:71: pages: deploy job without timeout
+fixtures/gljobs/bad.yml:71: pages: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:78: publish-function: deploy job without interruptible: false
+fixtures/gljobs/bad.yml:78: publish-function: deploy job without timeout
+fixtures/gljobs/bad.yml:78: publish-function: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:87: by-reference: deploy job whose rules come through !reference: read them (GL-FLOW-29)
+fixtures/gljobs/bad.yml:97: merged-trigger: trigger without strategy: mirror (a <<: merge may supply it: read the anchor)
+fixtures/gljobs/bad.yml:97: merged-trigger: trigger without inherit: variables: false or a list (a <<: merge may supply it: read the anchor)
+fixtures/gljobs/bad.yml:104: package: environment: only a label? (artifacts, no url, no resource_group): read it, deploy-class findings withheld (GL-FLOW-26)
+fixtures/gljobs/bad.yml:114: build-image: deploy job without interruptible: false (registry push only: a tag keyed by SHA or IID from an MR build is a build, a tag other pipelines pull is a deploy: read it)
+fixtures/gljobs/bad.yml:114: build-image: deploy job without timeout (registry push only: a tag keyed by SHA or IID from an MR build is a build, a tag other pipelines pull is a deploy: read it)
+fixtures/gljobs/bad.yml:114: build-image: deploy job without default-branch or tag rule (registry push only: a tag keyed by SHA or IID from an MR build is a build, a tag other pipelines pull is a deploy: read it)
+fixtures/gljobs/bad.yml:120: release-by-variable: deploy job without interruptible: false
+fixtures/gljobs/bad.yml:120: release-by-variable: deploy job without timeout
+fixtures/gljobs/bad.yml:120: release-by-variable: deploy job without default-branch or tag rule
+fixtures/gljobs/bad.yml:129: smoke: environment action verify/access/prepare: a read-only job, read it; interruptible: true is right here (GL-FLOW-26)
+fixtures/gljobs/bad.yml:145: by-type: deploy job without default-branch or tag rule (lock-only jobs are exempt) (rules test a variable that workflow:rules may set: read workflow:rules)
+fixtures/gljobs/bad.yml:138: rc-publish: read: extends .publish: the parent may hold the deploy-class keys, which this check does not see (GL-FLOW-26)

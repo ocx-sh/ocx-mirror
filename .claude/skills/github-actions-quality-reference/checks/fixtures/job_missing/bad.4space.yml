@@ -1,0 +1,9 @@
+name: snap
+on: push
+permissions: {}
+jobs:
+    release:
+        runs-on: ubuntu-24.04
+        environment: snap
+        steps:
+            - run: echo release

@@ -1,0 +1,15 @@
+# A tag rule with when: never drops the tag pipeline that the release job needs.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+      when: never
+
+release:
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - echo release

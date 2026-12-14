@@ -1,0 +1,36 @@
+# deploy-job.yml: a deploy-class job, one that changes something outside the pipeline or holds a
+# resource_group: or an environment:. Rows: GL-FLOW-26 to GL-FLOW-31, GL-SEC-01, GL-SEC-05, GL-SEC-24.
+# Pair it with workflow: auto_cancel: on_new_commit: conservative in the root file (GL-FLOW-25, see workflow-rules.yml).
+# Pass it through gljobs.awk: it prints nothing for this job.
+deploy-production:
+  stage: deploy
+  # Set the tag of the runner this project trusts (GL-SEC-20).
+  tags: [docker]
+  # Any image the deploy needs, pinned by tag and digest (GL-SEC-18, GL-SEC-19). Resolve the digest before use.
+  image: registry.example.com/example-org/deploy-tools:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # GL-FLOW-26: explicit, never the default and never inherited from default:.
+  interruptible: false
+  # GL-FLOW-31: about twice the p95 of recent green runs. Starting value for a deploy: 15 minutes.
+  timeout: 15 minutes
+  # GL-FLOW-28: one key for the shared target, never a ref, MR, pipeline or job variable.
+  resource_group: production
+  # GL-SEC-24: a mapping, so the tier is declared and not guessed from the name.
+  environment:
+    name: production
+    deployment_tier: production
+  # GL-SEC-01: an id_tokens entry with an explicit aud, the audience your relying party accepts.
+  # Never CI_JOB_JWT, CI_JOB_JWT_V1 or CI_JOB_JWT_V2.
+  id_tokens:
+    CLOUD_TOKEN:
+      aud: sts.amazonaws.com
+  # GL-FLOW-29 and GL-SEC-05: MR pipelines never run this job, and only protected refs reach the credential.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG
+  # GL-SEC-05: no inherited cache beside a credential.
+  cache: []
+  # GL-FLOW-33: no retry on a deploy. Make the deploy idempotent and rerun it by hand.
+  script:
+    - ./deploy.sh

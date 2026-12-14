@@ -1,0 +1,11 @@
+# A job that merges or extends a hidden job with no tags is still untagged.
+.base: &base
+  image: alpine:3.20
+
+job1:
+  <<: *base
+  script: [echo one]
+
+job2:
+  extends: .base
+  script: [echo two]

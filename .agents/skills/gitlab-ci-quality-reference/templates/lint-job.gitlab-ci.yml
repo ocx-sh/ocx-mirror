@@ -1,0 +1,61 @@
+# lint-job.gitlab-ci.yml: the CI lint gate, GL-GATE-01 to GL-GATE-09 and GL-GATE-13. Copy the job into the root
+# .gitlab-ci.yml.
+#
+# Setup
+#   1. Copy this skill's checks/ directory into the repository and set CHECKS below to its path.
+#   2. Set image to one that carries git, python3 with pip, node with npm, curl and jq, pinned by tag and
+#      digest (GL-SEC-18, GL-SEC-19). Resolve the digest before use.
+#   3. For the server layer, create a project access token with role Developer and scope read_api, and
+#      store it as the masked CI/CD variable GL_LINT_TOKEN, only where the gate runs on trusted pipelines
+#      (GL-GATE-13). Never CI_JOB_TOKEN: the lint endpoint ignores it. Without the token the server layer
+#      prints SKIP, the job prints NOT RUN and exits 3, and allow_failure tolerates exactly that exit (GL-GATE-05).
+#   4. Set GL_TAG_REF to an existing tag when any rules read $CI_COMMIT_TAG: it adds a tag dry run (GL-GATE-15).
+#
+# Local tools are shape checks, not proof (GL-GATE-11): they never verify workflow:rules selection,
+# resource_group, timeout, id_tokens or CI_JOB_TOKEN scope. Prove selection with the GL-FLOW-19 context matrix.
+# Add gl_lint.py spec, trig and tags and the awk checks to the offline layer as your rules need.
+gitlab-ci-lint:
+  stage: test
+  image: registry.example.com/example-org/ci-lint-tools:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # Set the tag of the runner this project trusts (GL-SEC-20).
+  tags: [docker]
+  timeout: 10 minutes
+  interruptible: true
+  # Exit 3 means a layer was skipped. Never write allow_failure: true on a gate job.
+  allow_failure:
+    exit_codes: 3
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+  variables:
+    CHECKS: ci/checks
+    # GL-GATE-01: exactly these yamllint rules.
+    YAMLLINT_CONF: '{rules: {key-duplicates: enable, octal-values: {forbid-implicit-octal: true, forbid-explicit-octal: true}, truthy: {check-keys: false}}}'
+    # GL_TAG_REF: v0.0.0
+  script:
+    # GL-GATE-02: exact pins, as of 2026-12 (GL-F42, GL-F43, GL-F51). Raise one only after re-running a planted corpus with clean twins.
+    - pip install --no-cache-dir yamllint==1.38.0 check-jsonschema==0.40.0
+    - npm install --global gitlab-ci-local@4.78.0
+    - |
+      rc=0
+      skipped=0
+      [ -n "$(sh "$CHECKS/gl_files.sh" all | tr -d '\0')" ] || { echo "no pipeline files listed"; exit 1; }
+      # Offline layer, GL-GATE-01. The file lists come from gl_files.sh, the same as the rule's Gate.
+      sh "$CHECKS/gl_files.sh" all | xargs -0 -r yamllint -s -d "$YAMLLINT_CONF" || rc=1
+      # GL-GATE-03: gl_files.sh schema prints SKIP for a multi-document or !reference-as-value file.
+      sh "$CHECKS/gl_files.sh" schema | xargs -0 -r check-jsonschema --builtin-schema vendor.gitlab-ci --data-transform gitlab-ci --regex-variant nonunicode || rc=1
+      sh "$CHECKS/gl_files.sh" all | xargs -0 -r python3 -I "$CHECKS/gl_lint.py" vars || rc=1
+      # GL-GATE-04 and 06: local_gate.sh skips a run: job and names the known gitlab-ci-local misfires. Exit 2 and 3 are skips.
+      for mode in chain preview; do
+        sh "$CHECKS/local_gate.sh" "$mode"
+        s=$?
+        [ "$s" -ne 1 ] || rc=1
+        [ "$s" -lt 2 ] || skipped=1
+      done
+      # Server layer, GL-GATE-09. Exit 3 is a skip, any other non-zero exit is a failure.
+      sh "$CHECKS/server_lint.sh"
+      s=$?
+      [ "$s" -ne 3 ] || skipped=1
+      [ "$s" -eq 0 ] || [ "$s" -eq 3 ] || rc=1
+      [ "$rc" -eq 0 ] || exit 1
+      [ "$skipped" -eq 0 ] || exit 3

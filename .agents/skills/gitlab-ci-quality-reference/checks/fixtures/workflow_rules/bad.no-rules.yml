@@ -1,0 +1,9 @@
+# A workflow with only a name restricts nothing. MR jobs make the reader check that no job rule starts a second pipeline per push.
+workflow:
+  name: "Pipeline for $CI_COMMIT_REF_NAME"
+
+test:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - echo test

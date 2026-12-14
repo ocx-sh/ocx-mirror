@@ -1,0 +1,27 @@
+# The value goes through env: and the shell reads a quoted variable.
+greet:
+  image: alpine:3.20
+  run:
+    - name: hello
+      env:
+        NAME: ${{ inputs.name }}
+      script: echo "hello $NAME"
+    - name: block
+      env:
+        MESSAGE: ${{ vars.CI_COMMIT_MESSAGE }}
+      script: |
+        echo "$MESSAGE"
+# Runner paths and numeric or fixed predefined variables carry no one's text.
+export:
+  run:
+    - name: write
+      script: |
+        echo "n=${{ vars.CI_PIPELINE_IID }}" > ${{ export_file }}
+        cp out.json ${{ output_file }}
+# The older job. prefix, the project directory, and an expression of exempt values only.
+paths:
+  run:
+    - name: where
+      script: |
+        cd ${{ job.CI_PROJECT_DIR }}
+        echo "rc${{ '-' + vars.CI_PIPELINE_IID }}" > ${{ export_file }}

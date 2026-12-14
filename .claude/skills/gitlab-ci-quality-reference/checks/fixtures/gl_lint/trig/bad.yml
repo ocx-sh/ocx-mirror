@@ -1,0 +1,14 @@
+# Multi-project triggers that hand every variable to the downstream project.
+string-form:
+  trigger: example-org/other
+
+project-form:
+  trigger:
+    project: example-org/other
+    branch: main
+
+explicit-list:
+  inherit:
+    variables: [DEPLOY_REF]
+  trigger:
+    project: example-org/other

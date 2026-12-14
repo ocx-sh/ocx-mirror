@@ -1,0 +1,49 @@
+# A component header with the planted defects: untyped boolean default, a GitHub-style key,
+# an unknown type, a regex with slashes, a regex on a number, a default outside options,
+# a rules input with no default, component context in a default, and a variable default.
+spec:
+  inputs:
+    flag:
+      default: false
+      description: "untyped, non-string default"
+    mode:
+      type: choice
+      required: true
+      description: "unknown type and unknown key"
+    version_re:
+      type: string
+      regex: /^v[0-9]+$/
+      default: v1
+      description: "slashes and no anchors"
+    count:
+      type: number
+      regex: ^[0-9]+$
+      default: 3
+      description: "regex on a number"
+    pinned:
+      type: string
+      regex: ^v[0-9]+$
+      default: latest
+      description: "default does not match"
+    stage_name:
+      type: string
+      options: [build, test]
+      default: deploy
+      description: "default outside options"
+    job_rules:
+      type: array
+      default: []
+      description: "empty rules default"
+    tag:
+      default: $[[ component.version ]]
+      description: "component context in the header"
+    token:
+      default: $CI_JOB_TOKEN
+      description: "variable reference"
+    bare:
+      type: string
+---
+"$[[ inputs.stage_name ]]-build":
+  rules: $[[ inputs.job_rules ]]
+  script:
+    - echo build

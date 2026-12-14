@@ -1,0 +1,13 @@
+fixtures/job_permissions/bad.yml:11: job noblock has no permissions block; root grant: none -> SHOULD
+fixtures/job_permissions/bad.yml:15: job call has no permissions block; root grant: none -> SHOULD
+fixtures/job_permissions/bad.4space.yml:11: job late has no permissions block; root grant: none -> SHOULD
+fixtures/job_permissions/bad.rootwrite.yml:7: job validate has no permissions block; root grant: write -> MUST
+fixtures/job_permissions/bad.rootabsent.yml:4: job validate has no permissions block; root grant: absent -> MUST
+fixtures/job_permissions/bad.quoted.yml:9: job plan has no permissions block; root grant: write -> MUST
+fixtures/job_permissions/bad.rootmissing.yml: root permissions absent, every job has a block -> SHOULD
+fixtures/job_permissions/warn.singlejob.yml:6: job stale has no permissions block; root grant: write (single job, no credential scope: move the block to the job, root {}) -> SHOULD
+fixtures/job_permissions/warn.callonly.yml:8: job build has no permissions block; root grant: absent (workflow_call only: inherits the caller's ceiling, GHA-UNIT-07) -> SHOULD
+fixtures/job_permissions/bad.many.yml:6: job a has no permissions block; root grant: read -> SHOULD
+fixtures/job_permissions/bad.many.yml:10: job b has no permissions block; root grant: read -> SHOULD
+fixtures/job_permissions/bad.many.yml:14: job c has no permissions block; root grant: read -> SHOULD
+fixtures/job_permissions/bad.many.yml: 2 more jobs without a permissions block, same SHOULD (root grant: read)

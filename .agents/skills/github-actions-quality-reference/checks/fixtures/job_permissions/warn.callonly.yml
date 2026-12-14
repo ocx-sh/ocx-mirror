@@ -1,0 +1,11 @@
+name: reusable
+on:
+  workflow_call:
+    inputs:
+      name:
+        type: string
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo build

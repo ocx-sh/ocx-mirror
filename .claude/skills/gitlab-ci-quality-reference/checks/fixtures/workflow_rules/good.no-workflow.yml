@@ -1,0 +1,4 @@
+# No workflow: block, so the aid has nothing to read.
+test:
+  script:
+    - echo test

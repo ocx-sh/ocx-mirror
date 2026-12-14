@@ -1,0 +1,11 @@
+fixtures/agent_prompt/bad.yml:16: event text in agent step: ${{ github.event.pull_request.head.ref }} (operand: github.event.pull_request.head.ref)
+fixtures/agent_prompt/bad.yml:19: event text in agent step: ${{ github.event.commits[0].message }} (operand: github.event.commits[0].message)
+fixtures/agent_prompt/bad.yml:23: event text in agent step: ${{ github.event['comment']['body'] }} (operand: github.event['comment']['body'])
+fixtures/agent_prompt/bad.yml:26: event text in agent step: ${{ github.event.workflow_run.head_branch }} (operand: github.event.workflow_run.head_branch)
+fixtures/agent_prompt/bad.yml:29: event text in agent step: ${{ github.event.issue.title }} (operand: github.event.issue.title)
+fixtures/agent_prompt/bad.yml:35: event text in agent step: ${{ github.event.issue.body }} (operand: github.event.issue.body)
+fixtures/agent_prompt/bad.yml:39: step output in agent step, read its producer: ${{ steps.prompt.outputs.value }}
+fixtures/agent_prompt/bad.yml:43: input in agent step, read its producer: ${{ inputs.suspect_commit }}
+fixtures/agent_prompt/bad.yml:43: event text in agent step: ${{ github.event.issue.number || github.event.issue.title }} (operand: github.event.issue.title)
+fixtures/agent_prompt/bad.yml:47: event text in agent step: ${{ github.event.issue.title }} (operand: github.event.issue.title)
+fixtures/agent_prompt/bad.yml:51: event text in agent step: ${{ github.event.issue.body }} (operand: github.event.issue.body)

@@ -1,0 +1,13 @@
+# Gate: a file with an indented release key and no ancestry test (see selftest.sh for the patterns).
+# The release job has an ancestry test in the file: nothing is printed.
+ancestry:
+  stage: verify
+  script:
+    - git merge-base --is-ancestor "$CI_COMMIT_SHA" "origin/$CI_DEFAULT_BRANCH" || exit 1
+release:
+  stage: release
+  rules:
+    - if: $CI_COMMIT_TAG
+  release:
+    tag_name: $CI_COMMIT_TAG
+    description: release

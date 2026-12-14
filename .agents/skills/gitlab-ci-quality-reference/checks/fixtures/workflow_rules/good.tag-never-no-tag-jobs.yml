@@ -1,0 +1,15 @@
+# The project creates its tags in a job and wants no tag pipeline: when: never on tags is right when no job selects a tag.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+      when: never
+
+test:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+  script:
+    - echo test

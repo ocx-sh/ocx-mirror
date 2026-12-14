@@ -1,0 +1,55 @@
+# reusable/workflow.yaml: a reusable workflow with typed inputs, named secrets and outputs mapped from job outputs (GHA-UNIT-02, 04, 06, 07, GHA-FLOW-11).
+# Copy to .github/workflows/EXAMPLE.yml. Callers use: uses: OWNER/REPO/.github/workflows/EXAMPLE.yml@<40-hex SHA> # vX.Y.Z
+# Limits as of 2026-12 [GHA-F35]: 10 levels of nesting and 50 unique reusable workflows per top-level workflow file.
+# Run the Gate of the github-actions-quality rule after editing: step 2 (actionlint) reads this file; it does not read an action.yml.
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it (as of 2026-12 [GHA-F03]); the actionlint.yaml template of the reference skill carries it.
+name: EXAMPLE reusable
+on:
+  workflow_call:
+    inputs:
+      # Only boolean, number and string exist in workflow_call. choice and environment belong to workflow_dispatch (GHA-UNIT-02).
+      version:
+        description: 'Version of the tool, as MAJOR.MINOR.PATCH.'
+        type: string
+        required: false
+        default: '1.2.3'
+      dry-run:
+        description: 'Run without publishing.'
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      # Name every secret the callee uses. Callers pass them by name; never secrets: inherit (GHA-UNIT-06).
+      EXAMPLE_TOKEN:
+        description: 'Token for EXAMPLE. Needs the scope the called job uses.'
+        required: true
+    outputs:
+      # Outputs cross the call only through this block, mapped from a job output (GHA-UNIT-04). env: and GITHUB_ENV do not cross.
+      result:
+        description: 'What the job produced, one line.'
+        value: ${{ jobs.run.outputs.result }}
+# Root permissions are empty. Each job declares its own, a subset of the caller's job ceiling (GHA-UNIT-07).
+permissions: {}
+# No concurrency block here. The callee sees the caller's github.workflow name, so a shared group cancels the caller (GHA-FLOW-11).
+# If this workflow needs a group, give it a literal prefix that no caller uses.
+jobs:
+  run:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.work.outputs.result }}
+    steps:
+      # Replace the zeros: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha  (GHA-PIN-02; v7.0.1 was current as of 2026-12 [GHA-F42])
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: work
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          EXAMPLE_TOKEN: ${{ secrets.EXAMPLE_TOKEN }}
+        run: |
+          echo "replace with the real work; VERSION=$VERSION DRY_RUN=$DRY_RUN" >&2
+          printf 'result=%s\n' "done" >> "$GITHUB_OUTPUT"

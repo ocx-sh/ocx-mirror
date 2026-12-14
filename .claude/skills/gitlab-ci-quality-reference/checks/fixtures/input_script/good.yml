@@ -1,0 +1,19 @@
+# Inputs elsewhere than in a script body are not shell text, and a whole-key script hook is the consumer's own script.
+spec:
+  inputs:
+    name:
+    hook:
+---
+build:
+  image: $[[ inputs.name ]]
+  services:
+    - name: $[[ inputs.name ]]
+  cache:
+    - key: $[[ inputs.name ]]
+      paths:
+        - $[[ inputs.name ]]/
+  rules:
+    - if: $CI_COMMIT_BRANCH == "$[[ inputs.name ]]"
+  before_script: $[[ inputs.hook ]]
+  script:
+    - echo hello

@@ -1,0 +1,22 @@
+name: example
+on: issues
+permissions: {}
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - name: title ${{ github.event.issue.title }}
+        env:
+          SAFE: ${{ github.event.issue.title }}
+        run: echo "${{ github.event.issue.title }}"
+      - run: |
+          echo "ref ${{ github.head_ref }}"
+          echo "sha ${{ github.sha }}"
+          echo "out ${{ steps.meta.outputs.tag }}"
+      - uses: actions/github-script@0000000000000000000000000000000000000000 # v9.0.0
+        with:
+          script: |
+            core.info(`${{ github.event.comment.body }}`)
+      - run: echo "arm ${{ inputs.flag && github.head_ref || 'none' }}"

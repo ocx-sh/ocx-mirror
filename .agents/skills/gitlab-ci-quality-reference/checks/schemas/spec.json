@@ -1,0 +1,154 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://gitlab.com/gitlab-org/step-runner/schema/v1/spec",
+    "$ref": "#/definitions/spec",
+    "definitions": {
+        "spec": {
+            "type": "object",
+            "description": "Spec is a document describing the interface of a function.",
+            "additionalProperties": false,
+            "properties": {
+                "spec": {
+                    "$ref": "#/definitions/signature"
+                }
+            }
+        },
+        "signature": {
+            "type": "object",
+            "description": "Signature contains the inputs and outputs of the function.",
+            "additionalProperties": false,
+            "properties": {
+                "inputs": {
+                    "$ref": "#/definitions/inputs"
+                },
+                "outputs": {
+                    "oneOf": [
+                        {
+                            "type": "string",
+                            "enum": [
+                                "delegate"
+                            ]
+                        },
+                        {
+                            "$ref": "#/definitions/outputs"
+                        }
+                    ]
+                }
+            }
+        },
+        "inputs": {
+            "type": "object",
+            "description": "Input describes a single function input.",
+            "patternProperties": {
+                "^[a-zA-Z_][a-zA-Z0-9_]*$": {
+                    "$ref": "#/definitions/input"
+                }
+            },
+            "additionalProperties": false
+        },
+        "input": {
+            "type": "object",
+            "required": [
+                "type"
+            ],
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "description": "Type is the value type of the input.",
+                    "enum": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "struct",
+                        "array"
+                    ]
+                },
+                "default": {
+                    "$ref": "#/definitions/inputDefaultTypes",
+                    "description": "Default is the default input value. Its type must match `type`."
+                },
+                "sensitive": {
+                    "type": "boolean",
+                    "description": "Sensitive implies the input is of sensitive nature and effort should be made to prevent accidental disclosure."
+                }
+            },
+            "additionalProperties": false
+        },
+        "inputDefaultTypes": {
+            "oneOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "array"
+                },
+                {
+                    "type": "object"
+                }
+            ]
+        },
+        "outputDefaultTypes": {
+            "oneOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "array"
+                },
+                {
+                    "type": "object"
+                }
+            ]
+        },
+        "outputs": {
+            "type": "object",
+            "patternProperties": {
+                "^[a-zA-Z_][a-zA-Z0-9_]*$": {
+                    "$ref": "#/definitions/output"
+                }
+            },
+            "additionalProperties": false
+        },
+        "output": {
+            "type": "object",
+            "description": "Output describes a single function output.",
+            "additionalProperties": false,
+            "required": [
+                "type"
+            ],
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "description": "Type is the value type of the output.",
+                    "enum": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "struct",
+                        "array"
+                    ]
+                },
+                "default": {
+                    "$ref": "#/definitions/outputDefaultTypes",
+                    "description": "Default is the default output value."
+                },
+                "sensitive": {
+                    "type": "boolean",
+                    "description": "Sensitive implies the output is of sensitive nature and effort should be made to prevent accidental disclosure."
+                }
+            }
+        }
+    }
+}

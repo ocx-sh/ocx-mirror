@@ -1,0 +1,11 @@
+name: release
+on: push
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+      - run: make dist

@@ -1,0 +1,5 @@
+fixtures/changes_paths/bad.yml:8:         - ./src/**/*
+fixtures/changes_paths/bad.yml:9:         - docs//guide.md
+fixtures/changes_paths/bad.yml:10:         - lib/
+fixtures/changes_paths/bad.yml:11:         - *.md
+fixtures/changes_paths/bad.yml:17:     - changes: ["./app/**/*", "Gemfile"]

@@ -1,0 +1,6 @@
+# No trigger job: the include: local: line is not a child pipeline file.
+include:
+  - local: /ci/other.yml
+
+job:
+  script: [echo]

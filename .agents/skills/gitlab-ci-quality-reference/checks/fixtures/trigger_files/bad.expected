@@ -1,0 +1,4 @@
+fixtures/trigger_files/bad.yml:6:   trigger:
+fixtures/trigger_files/bad.yml:8:       - local: ci/child.yml
+fixtures/trigger_files/bad.yml:12:   trigger:
+fixtures/trigger_files/bad.yml:13:     include: ci/short.yml

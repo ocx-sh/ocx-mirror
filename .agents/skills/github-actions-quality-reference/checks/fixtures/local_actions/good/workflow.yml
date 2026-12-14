@@ -1,0 +1,22 @@
+name: example
+on: pull_request
+permissions: {}
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: ./actions/setup
+      - uses: ./actions/setup/
+      # uses: ./commented-out
+  call:
+    permissions:
+      contents: read
+    uses: ./callee.yml
+  root:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./

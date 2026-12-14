@@ -1,0 +1,3 @@
+# a file that has the required line and lacks the excluded line
+uses: actions/checkout
+run: echo no persist flag anywhere

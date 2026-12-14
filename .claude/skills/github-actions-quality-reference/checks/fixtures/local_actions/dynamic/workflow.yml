@@ -1,0 +1,11 @@
+# Not valid GitHub syntax, on purpose: a uses: path with ${{ }} in it is skipped by local_actions.sh and read by hand, and only an invalid file can exercise that skip. actionlint rejects this file.
+name: example
+on: pull_request
+permissions: {}
+jobs:
+  local:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: ./${{ matrix.dir }}

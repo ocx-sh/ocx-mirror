@@ -1,0 +1,22 @@
+# Quoted values, and values that read back as written.
+variables:
+  FILE_MODE: "0755"
+  PY_VERSION: "1.10"
+  DEBUG: "yes"
+  TIMEOUT: "1:30:00"
+  MASK: "0x1F"
+  COUNT: "1_000"
+  GIT_DEPTH: 0
+  FLAG: true
+  NAME: release
+  DOC:
+    value: "0755"
+    description: "the value: form"
+
+build:
+  variables:
+    SHORT: "012345"
+  script:
+    - 'echo Result: ok'
+    - |
+      echo "Result: ok"

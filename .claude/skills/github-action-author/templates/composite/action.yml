@@ -1,0 +1,55 @@
+# composite/action.yml: a composite action with typed-by-default inputs, an output that has a value, and bundled files reached through action_path (GHA-UNIT-03, 05, 12, 13).
+# Copy to the repository root as action.yml, or to <dir>/action.yml for a repository that holds several actions. Replace every EXAMPLE.
+# Inputs are always strings: say so in each description, give every optional input a default, and enforce a mandatory one in the first step. required: true is not enforced (GHA-UNIT-03).
+# Run the Gate of the github-actions-quality rule after editing: step 5 validates this file against the vendored schema, step 6 greps for retired commands.
+# A composite action cannot declare pre or post (GHA-UNIT-11). Use a JavaScript action when cleanup must run after the job.
+# Create scripts/run.sh beside this file: it is the bundled file the run step calls through ACTION_PATH (GHA-UNIT-12).
+# A unit that restores or saves a cache should expose an input that switches it off, so a caller in a credential job can set it (GHA-CACHE-01).
+name: EXAMPLE unit
+description: One sentence that says what the action does for the consumer.
+inputs:
+  version:
+    description: 'Version of the tool, as MAJOR.MINOR.PATCH. Default: 1.2.3.'
+    required: false
+    default: '1.2.3'
+  target:
+    description: 'Path the tool works on, relative to the workspace. Required: the first step fails when it is empty.'
+    required: false
+    default: ''
+  # To retire an input, keep it for one minor release, add its replacement and spell the key exactly deprecationMessage (GHA-UNIT-13, GHA-UNIT-21):
+  #   old-target:
+  #     description: 'Replaced by target.'
+  #     required: false
+  #     default: ''
+  #     deprecationMessage: 'Use target instead. old-target is removed in the next major release.'
+outputs:
+  result:
+    description: 'What the tool printed on stdout, one line.'
+    # Every declared output needs a value that names a step id (GHA-UNIT-05).
+    value: ${{ steps.run.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: validate
+      # shell: is required on every run: step of a composite action.
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        if [ -z "$TARGET" ]; then
+          echo "input target is required" >&2
+          exit 1
+        fi
+    - id: run
+      shell: bash
+      # Inputs reach the shell only through env: (GHA-SEC-01). Never write ${{ inputs.* }} inside run:.
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ inputs.target }}
+        # Bundled files sit under the action's own directory, not the workspace (GHA-UNIT-12).
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        result=$("$ACTION_PATH/scripts/run.sh" "$VERSION" "$TARGET")
+        printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
+    # A step that calls another action is written as: uses: actions/NAME@<40-hex SHA> # vX.Y.Z, in both pin tiers (GHA-PIN-01).
+    # Resolve the SHA with: gh api repos/actions/NAME/commits/vX.Y.Z --jq .sha  (GHA-PIN-02). Never write a SHA from memory. Delete this comment when the unit calls no action.

@@ -1,0 +1,4 @@
+fixtures/gl_lint/tags/bad.merge.yml:5: job1: no tags: and default: has none
+fixtures/gl_lint/tags/bad.merge.yml:9: job2: no tags: and default: has none
+fixtures/gl_lint/tags/bad.yml:5: job1: no tags: and default: has none
+fixtures/gl_lint/tags/bad.yml:14: job3: no tags: and default: has none

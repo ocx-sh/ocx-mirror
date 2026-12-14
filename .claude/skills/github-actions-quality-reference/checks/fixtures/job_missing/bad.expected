@@ -1,0 +1,2 @@
+fixtures/job_missing/bad.yml:5: job build has runs-on: and no timeout-minutes
+fixtures/job_missing/bad.4space.yml:5: job release has runs-on: and no timeout-minutes

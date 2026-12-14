@@ -1,0 +1,8 @@
+# argv carries the value as data, and a shell command reads it from the environment.
+spec:
+  inputs:
+    name:
+      type: string
+---
+exec:
+  command: [echo, "hello ${{ inputs.name }}"]

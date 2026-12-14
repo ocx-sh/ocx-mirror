@@ -1,0 +1,11 @@
+# Three documents: a stray third document after the definition.
+spec:
+  inputs:
+    name:
+      type: string
+---
+exec:
+  command: [echo, hello]
+---
+exec:
+  command: [echo, again]

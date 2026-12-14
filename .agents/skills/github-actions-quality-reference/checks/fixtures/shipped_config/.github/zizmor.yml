@@ -1,0 +1,20 @@
+# zizmor.yaml: zizmor 1.33.1 configuration for the gate [GHA-F04] (GHA-GATE-06, GHA-GATE-07). Copy to .github/zizmor.yml.
+# Run it as: zizmor --persona=pedantic --min-severity=low --format=plain .   with GH_TOKEN set.
+# Every entry is a recorded exception. disable: true is allowed only for the three audits below, plus self-repository under its stated exception.
+# Silence any other finding on one line with a comment above it, never here:  # zizmor: ignore[RULE] reason and removal condition
+# Never disable dangerous-triggers, unpinned-uses, excessive-permissions, template-injection or artipacked. Never put the auditor persona in a blocking step.
+rules:
+  # Pedantic-only style audit that fires on every workflow in the measured corpus (as of 2026-12).
+  anonymous-definition:
+    disable: true
+  # Pedantic-only style audit that fires on every workflow in the measured corpus (as of 2026-12).
+  undocumented-permissions:
+    disable: true
+  # Concurrency is a design decision (cancel pull-request runs, never cancel a deploy). GHA-FLOW-09 owns it.
+  concurrency-limits:
+    disable: true
+  # Keep self-repository enabled. Disable it only in a repository that meets a GHA-UNIT-09 exception: GHES, a runner older than the floors
+  # in [GHA-F33], or a same-repository test caller while actionlint cannot parse $/. Name the exception in the comment, and remove the
+  # disable together with the $/ entries of actionlint.yaml.
+  # self-repository:
+  #   disable: true

@@ -1,0 +1,15 @@
+# The recommended MR-mode block: accept MR events, drop the duplicate branch pipeline, accept the rest.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # Branch pipelines without an open MR.
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+release:
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - echo release

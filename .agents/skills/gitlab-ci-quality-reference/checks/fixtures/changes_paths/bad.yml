@@ -1,0 +1,17 @@
+# Five planted wrong changes items: leading ./, double slash, trailing slash,
+# unquoted leading star, and an inline list with a leading ./.
+lint:
+  script:
+    - ./gradlew lint
+  rules:
+    - changes:
+        - ./src/**/*
+        - docs//guide.md
+        - lib/
+        - *.md
+        - Dockerfile
+test:
+  script:
+    - ./gradlew test
+  rules:
+    - changes: ["./app/**/*", "Gemfile"]

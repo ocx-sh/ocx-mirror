@@ -1,0 +1,23 @@
+name: example-composite
+description: outputs without a value are always empty
+inputs:
+  name:
+    description: who to greet
+    required: false
+    default: world
+outputs:
+  result:
+    description: declared, never wired
+  greeting:
+    description: wired
+    value: ${{ steps.greet.outputs.greeting }}
+  last:
+    description: last output in the block, also without a value
+runs:
+  using: composite
+  steps:
+    - id: greet
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: echo "greeting=hello $NAME" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,38 @@
+# The same references pinned: a digest, a numeric tag, a letter-led tag with a digit, a variable tag, a step name.
+digest:
+  image: python:3.13.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+numeric:
+  image: node:22.11.0
+lettered:
+  image: mcr.microsoft.com/playwright:v1.52.0-jammy
+  services:
+    - name: cypress/browsers:node-22.11.0-chrome-131 # pinned
+    - name: "git:git-${GIT_VERSION}"
+quoted-port:
+  image: "registry.example:5000/team/app:1.2.3"
+input-default:
+  image: $[[ inputs.image ]]
+steps:
+  run:
+    - name: build
+      script: make
+    - name: docker-login
+      func: docker-auth:0.0.13
+# Keys named name: that are not images, and variables that hold a bare name or a numbered tag.
+not-images:
+  artifacts:
+    name: "build-$CI_COMMIT_SHA"
+  environment:
+    name: staging
+  release:
+    name: "Release $CI_COMMIT_TAG"
+    assets:
+      links:
+        - name: binary
+          url: https://example.com/x
+  variables:
+    IMAGE_NAME: myapp
+    CI_IMAGE: "$CI_REGISTRY_IMAGE/releaser:1.4.0"
+  image: debian:12
+  services:
+    - name: postgres:16.2

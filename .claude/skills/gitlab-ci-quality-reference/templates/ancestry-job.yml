@@ -1,0 +1,23 @@
+# ancestry-job.yml: GL-FLOW-50. A tag release pipeline verifies that the tagged commit is on the default
+# branch before any release: job runs. The tag filter selects by name only, so anyone who may push a tag
+# could otherwise release an unmerged commit.
+# Put this job in a stage that runs before the release: job's stage, or list it in the release job's needs:.
+# CI_COMMIT_BRANCH is not available in tag pipelines (as of 2026-12), so this job never reads it.
+# Protect the tag pattern as well (protected tags): protection says who may tag, and this job says which commit.
+ancestry:
+  stage: verify
+  # Any image that carries git, pinned by tag and digest (GL-SEC-18, GL-SEC-19). Resolve the digest before use.
+  image: registry.example.com/example-org/git-tools:1.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # Set the tag of the runner this project trusts (GL-SEC-20).
+  tags: [docker]
+  timeout: 10 minutes
+  variables:
+    # New projects clone at depth 20 (as of 2026-12), which is red for any tag below the tip.
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    # An explicit refspec: origin/<default branch> does not exist in a tag pipeline's clone.
+    - git fetch origin "+refs/heads/$CI_DEFAULT_BRANCH:refs/remotes/origin/$CI_DEFAULT_BRANCH"
+    # Fail closed: never compare $? with 1, because exit 128 (object missing) would pass.
+    - git merge-base --is-ancestor "$CI_COMMIT_SHA" "origin/$CI_DEFAULT_BRANCH" || exit 1

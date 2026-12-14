@@ -1,0 +1,13 @@
+# Every list item carries a ref, and a multi-project trigger's project: key is not an include.
+include:
+  - project: group/templates
+    ref: refs/tags/v1.2.3
+    file: /build.yml
+  - project: group/other
+    file: /ok.yml
+    ref: 3f786850e387550fdab836ed7e6dc881de23001b
+
+downstream:
+  trigger:
+    project: group/downstream
+    strategy: mirror

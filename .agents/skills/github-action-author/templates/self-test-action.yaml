@@ -1,0 +1,53 @@
+# self-test-action.yaml: run an action (composite, JavaScript or Docker) at the commit under review, on every OS the README claims, and assert its outputs (GHA-UNIT-16).
+# Copy to .github/workflows/self-test.yml and replace the EXAMPLE lines. A reusable workflow uses self-test-workflow.yaml instead.
+# Keep ./ in a caller that tests the unit: actionlint 1.7.12 checks no interface at a $/ call site, so a $/ caller hides a wrong input (as of 2026-12 [GHA-F03]).
+# The ./ line carries a zizmor ignore for self-repository: that audit is the reviewed cost of the ./ test caller (GHA-UNIT-09). Keep the comment and its reason.
+# Plant a wrong expected value once and watch the job go red before you trust it. An act run is a logic smoke test and not evidence for OS coverage, outputs or permissions (GHA-GATE-13, GHA-GATE-14).
+# push to main puts a run on the merge commit: the release workflow requires a green run of this file on the commit it releases.
+# This job feeds branch protection only through an aggregate gate job: copy the gate: job of the gate-job template of the reference skill into this file (GHA-FLOW-01).
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it (as of 2026-12 [GHA-F03]); the actionlint.yaml template of the reference skill carries it.
+name: self-test
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        # List exactly the labels the README claims. Pin the label (GHA-FLOW-16). Remove a Docker action's windows and macos rows: it runs on Linux only.
+        os: [ubuntu-26.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Replace the zeros: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha  (GHA-PIN-02; v7.0.1 was current as of 2026-12 [GHA-F42])
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      # ./ here is the action at the repository root. For an action under a directory, write ./path/to/action.
+      - id: unit
+        uses: ./ # zizmor: ignore[self-repository] the test caller runs the unit at the commit under review (GHA-UNIT-09)
+        with:
+          target: .
+      - name: assert outputs
+        shell: bash
+        env:
+          # Values reach the shell through env:, never through ${{ }} inside run: (GHA-SEC-01).
+          RESULT: ${{ steps.unit.outputs.result }}
+          EXPECTED: EXAMPLE-expected-value
+        run: |
+          if [ "$RESULT" != "$EXPECTED" ]; then
+            echo "output result was '$RESULT', expected '$EXPECTED'" >&2
+            exit 1
+          fi
+      # A test that must fail (a rejected input) runs the unit with continue-on-error: true and an id, then asserts steps.<id>.outcome == 'failure'
+      # in a following step that exits non-zero otherwise. The job still goes green only when the unit failed.

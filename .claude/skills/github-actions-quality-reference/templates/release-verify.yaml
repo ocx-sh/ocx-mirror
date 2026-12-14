@@ -1,0 +1,43 @@
+# release-verify.yaml: a tag-push release that verifies ancestry before it publishes (GHA-FLOW-50, GHA-TOK-05).
+# The tag filter selects by name only, so anyone who may push a tag could release an unmerged commit. The verify job fails unless the tagged commit is on the default branch.
+# Needs a full clone: a shallow clone makes the check red for every legitimate tag below the tip. Change origin/main if the default branch has another name.
+# Write the test as "if ! ...; then exit 1; fi". Never compare $? with 1 (exit 128 for a missing object passes that guard) and never append "|| true".
+# The publish job needs: verify and names an environment. An environment deployment policy matches the ref name, not history, so it admits a v* tag on any commit: the verify job runs first.
+# Also create the tag with a GitHub App token when another workflow must start on it: GITHUB_TOKEN tags start no workflow (GHA-FLOW-51). Close who may tag with a tag ruleset (GHA-FLOW-53).
+name: release
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Replace the zeros: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha  (GHA-PIN-02; v7.0.1 was current as of 2026-12 [GHA-F42])
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: tagged commit is on the default branch
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "tag $GITHUB_REF_NAME is not on origin/main: refusing to release" >&2
+            exit 1
+          fi
+  publish:
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Create this environment with a tag-pattern deployment policy (v*). A branch-only policy blocks a tag-triggered job.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - run: echo "replace with build, sign, verify and publish"

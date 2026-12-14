@@ -1,0 +1,1 @@
+fixtures/gl_lint/semver/bad.yml:3: SEMVER_TAG verdicts wrong for ['1.0.1-rc.1', '1.0.0+build.1', '1.0', '01.0.0']

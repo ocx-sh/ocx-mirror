@@ -1,0 +1,9 @@
+# A job name with a colon is printed whole.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
+modules:tidy:
+  script:
+    - go mod tidy

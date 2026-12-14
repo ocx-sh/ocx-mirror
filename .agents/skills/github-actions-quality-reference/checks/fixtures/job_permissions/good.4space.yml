@@ -1,0 +1,10 @@
+name: example
+on: pull_request
+permissions: {}
+jobs:
+    build:
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+        steps:
+            - run: echo build

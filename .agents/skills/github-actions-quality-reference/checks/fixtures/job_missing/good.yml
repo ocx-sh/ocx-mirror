@@ -1,0 +1,11 @@
+name: release
+on: push
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - run: echo build
+  call:
+    uses: ./.github/workflows/callee.yml

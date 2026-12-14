@@ -1,0 +1,19 @@
+# YAML 1.1 retypes these unquoted values, and a script item with ": " is a mapping.
+variables:
+  FILE_MODE: 0755
+  PY_VERSION: 1.10
+  DEBUG: yes
+  TIMEOUT: 1:30:00
+  MASK: 0x1F
+  COUNT: 1_000
+  EMPTY: ~
+  RELEASE_DATE: 2026-12-11
+  DOC:
+    value: 0755
+    description: "the value: form"
+
+build:
+  variables:
+    SHORT: 012345
+  script:
+    - echo Result: ok

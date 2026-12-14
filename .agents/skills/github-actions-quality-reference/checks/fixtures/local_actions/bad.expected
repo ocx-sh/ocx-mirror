@@ -1,0 +1,5 @@
+workflow.yml:10: uses ./missing names no tracked action or workflow
+workflow.yml:11: uses ./actions/empty names no tracked action or workflow
+workflow.yml:12: uses ./gone/action names no tracked action or workflow
+workflow.yml:16: uses ./gone/callee.yml names no tracked action or workflow
+workflow.yml:22: uses ./ names no tracked action or workflow

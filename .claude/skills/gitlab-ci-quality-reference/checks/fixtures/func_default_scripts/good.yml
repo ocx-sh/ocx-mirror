@@ -1,0 +1,8 @@
+# Setup lives in a run: step, and the default: scripts serve only the classic job.
+greet:
+  image: alpine:3.20
+  run:
+    - name: setup
+      script: echo setup
+    - name: hello
+      func: registry.example.com/example-org/greet:1.2.3

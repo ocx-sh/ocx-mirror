@@ -1,0 +1,9 @@
+# Two documents, but the input uses description and a hyphenated name, which the schema rejects.
+spec:
+  inputs:
+    user-name:
+      type: string
+      description: who to greet
+---
+exec:
+  command: [echo, hello]

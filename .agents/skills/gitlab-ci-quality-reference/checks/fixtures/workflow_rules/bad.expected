@@ -1,0 +1,10 @@
+fixtures/workflow_rules/bad.catchall-no-guard.yml: read: workflow ends in a bare when: always with no open-MR guard and no MR-event when: never; a push and an MR pipeline both start for one commit unless every job carries the guard itself (GL-FLOW-03, prove it with the GL-FLOW-19 matrix)
+fixtures/workflow_rules/bad.colon-name.yml:7: modules:tidy: job has no rules under an MR workflow (GL-FLOW-02)
+fixtures/workflow_rules/bad.guard-after-never.yml: guard without MR accept
+fixtures/workflow_rules/bad.guard-no-never.yml: open-MR guard without when: never
+fixtures/workflow_rules/bad.guard-only.yml: guard without MR accept
+fixtures/workflow_rules/bad.mr-no-accept.yml: MR jobs but workflow has no merge_request_event accept
+fixtures/workflow_rules/bad.no-rules.yml: read: workflow has no rules: and MR jobs exist; one pipeline per push holds only if no job rule matches a push on a non-default branch (GL-FLOW-03)
+fixtures/workflow_rules/bad.no-tag.yml: tag jobs but workflow admits no tag pipeline
+fixtures/workflow_rules/bad.rule-less-job.yml:9: build: job has no rules under an MR workflow (GL-FLOW-02)
+fixtures/workflow_rules/bad.tag-never.yml: tag rule is when: never

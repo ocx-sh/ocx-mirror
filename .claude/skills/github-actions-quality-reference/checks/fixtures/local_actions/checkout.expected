@@ -1,0 +1,4 @@
+workflow.yml:15: read: uses ./dir1 runs the checkout of this repository at path dir1 (SHOULD, self-test of a built unit)
+workflow.yml:28: uses ./shared/actions/setup runs code checked out from example-org/shared-workflows at path shared (MUST)
+workflow.yml:29: uses ./missing names no tracked action or workflow
+workflow.yml:39: read: uses ./me runs the checkout of this repository (Example-Org/This-Repo) at path me (SHOULD, self-test of a built unit; check that ref: is the commit under test, GHA-UNIT-16)

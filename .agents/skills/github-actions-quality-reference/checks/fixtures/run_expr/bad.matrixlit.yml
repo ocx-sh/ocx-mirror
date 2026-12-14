@@ -1,0 +1,13 @@
+name: lit
+on: push
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        target: [x86_64, aarch64]
+    steps:
+      - run: make "${{ matrix.target }}"

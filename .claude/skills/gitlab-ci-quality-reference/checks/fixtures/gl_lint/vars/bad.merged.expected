@@ -1,0 +1,5 @@
+fixtures/gl_lint/vars/bad.merged.json: merged_yaml line 3: MODE: 493 is unquoted, coerced
+fixtures/gl_lint/vars/bad.merged.json: merged_yaml line 4: FLAG: true is unquoted, coerced
+fixtures/gl_lint/vars/bad.merged.json: merged_yaml line 5: PY: 3.1 is unquoted, coerced
+fixtures/gl_lint/vars/bad.merged.json: merged_yaml line 6: T: 5400 is unquoted, coerced
+fixtures/gl_lint/vars/bad.merged.json: merged_yaml line 9: N: (empty) is unquoted, coerced

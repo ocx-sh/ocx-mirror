@@ -1,0 +1,19 @@
+# Planted floating references for image_refs.awk.
+bare:
+  image: python
+latest:
+  image: node:latest
+rolling:
+  image:
+    name: alpine:slim
+services-bare:
+  services:
+    - postgres
+    - name: redis:stable
+port:
+  image: registry.example:5000/team/app
+codename:
+  image: ubuntu:jammy
+variable-held:
+  variables:
+    CI_IMAGE: "$CI_REGISTRY_IMAGE/releaser:latest"

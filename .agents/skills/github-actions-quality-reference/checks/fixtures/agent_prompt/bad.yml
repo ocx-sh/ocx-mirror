@@ -1,0 +1,51 @@
+name: agent-triage
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  agent:
+    if: github.event_name == 'issue_comment'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Fix: ${{ github.event.pull_request.head.ref }}"
+      - uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Last commit: ${{ github.event.commits[0].message }}"
+      - name: bracket form
+        uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Comment: ${{ github.event['comment']['body'] }}"
+      - uses: openai/codex-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Branch: ${{ github.event.workflow_run.head_branch }}"
+      - uses: google-github-actions/run-gemini-cli@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Title: ${{ github.event.issue.title }}"
+      - uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: |
+            Review this issue.
+            - Number: ${{ github.event.issue.number }}
+            - Body: ${{ github.event.issue.body }}
+      - name: laundered
+        uses: ask-bonk/ask-bonk/github@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: ${{ steps.prompt.outputs.value }}
+      - name: free-text input
+        uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Suspect: ${{ inputs.suspect_commit }} of ${{ github.event.issue.number || github.event.issue.title }}"
+      - name: unlisted agent
+        uses: example/unlisted-agent@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Fix: ${{ github.event.issue.title }}"
+      - name: quoted uses
+        uses: "anthropics/claude-code-action@0000000000000000000000000000000000000000" # v1.0.0
+        with:
+          prompt: "Fix: ${{ github.event.issue.body }}"

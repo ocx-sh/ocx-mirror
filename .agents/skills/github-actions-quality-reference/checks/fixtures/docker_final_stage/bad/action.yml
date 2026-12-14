@@ -1,0 +1,11 @@
+name: example-docker
+description: a Docker action whose final stage sets USER and WORKDIR
+inputs:
+  image:
+    description: an input called image must not be read as runs.image
+    required: false
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - ${{ inputs.image }}

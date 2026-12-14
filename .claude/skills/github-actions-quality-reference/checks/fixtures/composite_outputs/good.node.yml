@@ -1,0 +1,8 @@
+name: example-javascript
+description: a JavaScript action is not a composite, so the check skips it
+outputs:
+  result:
+    description: "set by the runtime, not by value:"
+runs:
+  using: node24
+  main: dist/index.js

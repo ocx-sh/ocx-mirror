@@ -1,0 +1,11 @@
+# A final bare when: always with no open-MR guard: a push and an MR pipeline both start for one commit.
+workflow:
+  rules:
+    - when: always
+
+test:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+  script:
+    - echo test

@@ -1,0 +1,12 @@
+# A default: with tags covers every job, and a !reference job parses.
+default:
+  tags: [example-runner]
+
+job1:
+  script:
+    - echo one
+
+job2:
+  script:
+    - !reference [.setup, script]
+    - echo two

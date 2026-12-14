@@ -1,0 +1,47 @@
+# component.yml: one CI/CD component. Copy to templates/<name>.yml, or to templates/<name>/template.yml when files sit beside it (GL-COMP-01).
+# Replace every EXAMPLE and example. A component body defines jobs only: no top-level default, stages, workflow, variables, image, services, cache, before_script or after_script (GL-COMP-02).
+# Never write $[[ component.* ]] in the spec header: it reaches the runner as literal text (GL-INPUT-06).
+# Run the checks of the gitlab-ci-quality rule after editing: python3 -I "$GL_CHECKS"/gl_lint.py spec templates/*.yml
+spec:
+  inputs:
+    stage:
+      type: string
+      default: test
+      description: 'Pipeline stage the job joins.'
+    job_name:
+      type: string
+      # Name the default after the component. Bare test, build or lint collides when a project ships several components (GL-COMP-03).
+      default: example-check
+      description: 'Name of the generated job. Job names share one namespace with the consumer pipeline.'
+      regex: '^[a-z][a-z0-9-]*$'
+    image:
+      type: string
+      default: 'alpine:3.22'
+      description: 'Container image that runs the job. Pin a tag, never latest.'
+    greeting:
+      type: string
+      default: hello
+      description: 'Word the job prints. Letters, digits, spaces, dot, underscore and hyphen only.'
+      # Free text never reaches a shell. A closed-set, anchored regex without / delimiters keeps it data (GL-INPUT-04, GL-INPUT-05).
+      regex: '^[A-Za-z0-9 ._-]*$'
+    rules:
+      type: array
+      # The default must run the job on every pipeline that includes it, and the README states it (GL-COMP-07).
+      default: [{when: on_success}]
+      description: 'Job rules, as a YAML list of rules. Default: run on success.'
+---
+# The job key comes from an input (GL-COMP-03). A hidden job would be named .<component>:<purpose>, such as .lint:setup.
+"$[[ inputs.job_name ]]":
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  rules: $[[ inputs.rules ]]
+  script:
+    - echo "$[[ inputs.greeting ]]"
+# A job that holds a credential (a protected variable, secrets:, id_tokens: or a release: keyword) takes its rules from an input too,
+# and its default carries these two rules (GL-SEC-05). Document the default in the README. Hold no credential job in this template.
+#   default: [{if: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: never}, {if: '$CI_COMMIT_REF_PROTECTED == "true"'}]
+#
+# A deploy-class job sets interruptible: false on the job itself, never through default: (GL-FLOW-26).
+#
+# Context at the use site, GitLab 19.7 or later (as of 2026-12 [GL-F03]); chain the SHA fallback, because component.version is empty for a SHA pin (GL-COMP-08):
+#   image: $[[ inputs.registry ]]/tool:$[[ inputs.tool_tag | default(component.version) | default(component.sha) ]]

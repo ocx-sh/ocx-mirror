@@ -1,0 +1,23 @@
+# The same jobs with path-clean changes items. Script lines starting with ./ and
+# artifacts:paths with a trailing slash are not changes items.
+lint:
+  script:
+    - ./gradlew lint
+  artifacts:
+    paths:
+      - build/reports/
+  rules:
+    - changes:
+        - src/**/*
+        - docs/guide.md
+        - lib/**/*
+        - "*.md"
+        - Dockerfile
+test:
+  script:
+    - ./gradlew test
+  rules:
+    - changes:
+        paths:
+          - app/**/*
+        compare_to: refs/heads/main

@@ -1,0 +1,2 @@
+fixtures/func_exec_inject/bad.block.yml:7: exec command runs a shell with ${{ }}
+fixtures/func_exec_inject/bad.yml:8: exec command runs a shell with ${{ }}

@@ -1,0 +1,15 @@
+# Multi-project triggers that inherit nothing, and a same-project child.
+mapping-form:
+  inherit:
+    variables: false
+  trigger:
+    project: example-org/other
+
+flow-form:
+  inherit: {variables: false}
+  trigger: example-org/other
+
+child:
+  trigger:
+    include: child.yml
+    strategy: mirror

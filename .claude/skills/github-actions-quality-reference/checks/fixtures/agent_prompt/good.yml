@@ -1,0 +1,38 @@
+name: agent-triage
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  agent:
+    if: github.event_name == 'issue_comment'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: precheck
+        id: precheck
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          case "$BODY" in
+            *'@agent'*) echo "ok=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "ok=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - if: steps.precheck.outputs.ok == 'true'
+        uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: |
+            Handle issue #${{ github.event.issue.number }} in ${{ github.repository }}.
+            - Event: ${{ github.event_name }}
+            - Fetch the text with gh issue view.
+      - name: token output is an identifier
+        uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          github_token: ${{ steps.app-token.outputs.token }}
+          prompt: "Issue #${{ github.event.issue.number }}"
+      - name: number from either trigger
+        uses: anthropics/claude-code-action@0000000000000000000000000000000000000000 # v1.0.0
+        with:
+          prompt: "Issue #${{ github.event.issue.number || inputs.issue_number }} at ${{ inputs.head_sha }}"

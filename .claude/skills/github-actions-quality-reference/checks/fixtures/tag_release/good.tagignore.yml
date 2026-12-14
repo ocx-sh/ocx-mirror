@@ -1,0 +1,16 @@
+name: release
+on:
+  push:
+    branches: [main]
+    tags-ignore:
+      - 'ciflow/**'
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - run: echo build
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

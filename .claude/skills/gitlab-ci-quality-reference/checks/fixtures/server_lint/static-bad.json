@@ -1,0 +1,6 @@
+{
+  "valid": true,
+  "errors": [],
+  "warnings": [],
+  "merged_yaml": "---\nvariables:\n  MODE: 493\n  FLAG: true\n  NAME: release\nbuild:\n  script:\n  - echo $[[ component.version ]]\n"
+}

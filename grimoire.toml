@@ -9,6 +9,10 @@ docs-essentials = "ghcr.io/ocx-sh/lore/docs-essentials:latest"
 python-essentials = "ghcr.io/ocx-sh/lore/python-essentials:latest"
 rust-essentials = "ghcr.io/ocx-sh/lore/rust-essentials:latest"
 shell-essentials = "ghcr.io/ocx-sh/lore/shell-essentials:latest"
+ci-essentials = "ghcr.io/ocx-sh/lore/ci-essentials:latest"
+cli-essentials = "ghcr.io/ocx-sh/lore/cli-essentials:latest"
+telemetry-essentials = "ghcr.io/ocx-sh/lore/telemetry-essentials:latest"
+ux-essentials = "ghcr.io/ocx-sh/lore/ux-essentials:latest"
 
 [skills]
 

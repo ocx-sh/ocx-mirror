@@ -1,0 +1,15 @@
+# A function: a spec document, then one exec definition.
+spec:
+  inputs:
+    name:
+      type: string
+      default: world
+    count:
+      type: number
+      default: 1
+  outputs:
+    greeting:
+      type: string
+---
+exec:
+  command: [bash, -c, 'jq -n --arg g "hello $NAME" "{greeting: \$g}" > "$OUTPUT_FILE"']

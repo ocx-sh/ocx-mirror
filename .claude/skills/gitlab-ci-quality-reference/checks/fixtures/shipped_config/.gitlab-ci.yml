@@ -1,0 +1,34 @@
+# workflow-rules.yml: the root workflow: block of GL-FLOW-03. Copy it into the root .gitlab-ci.yml.
+# Rules that arrive through include: or include:component cannot turn MR pipelines on (GL-FLOW-04).
+# Prove the result with the GL-FLOW-19 context matrix: one pipeline per push, no missing pipeline type.
+#
+# MR mode (default): use it when the project needs CI_MERGE_REQUEST_* variables, merged results,
+# merge trains, or changes: diffed against the target branch. Measured on GitLab CE 19.6.3 (as of 2026-12)
+# to give exactly one pipeline per commit.
+# Never write the open-MR guard (rule 2) without the MR-event accept rule (rule 1) above it: alone, the
+# guard drops the branch pipeline and nothing replaces it, so the MR cannot merge under "Pipelines must succeed".
+# A misspelt $CI_OPEN_MERGE_REQUESTS evaluates empty and the rule is skipped without an error.
+workflow:
+  rules:
+    # 1. Accept merge request pipelines.
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # 2. Drop the duplicate branch pipeline when the branch has an open MR.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # 3. Accept every other branch pipeline.
+    - if: $CI_COMMIT_BRANCH
+    # 4. Accept tag pipelines. Delete this rule only when the project has no tag jobs and no Catalog release.
+    - if: $CI_COMMIT_TAG
+  # GL-FLOW-25: keep this when any job deploys. conservative is the default, written out so a later edit cannot switch it.
+  auto_cancel:
+    on_new_commit: conservative
+
+# Branch mode, the alternative: a project with no MR rules, or one that wants no merge request pipelines.
+# It carries no open-MR guard. Replace the block above with this one.
+#
+# workflow:
+#   rules:
+#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#       when: never
+#     - if: $CI_COMMIT_BRANCH
+#     - if: $CI_COMMIT_TAG   # only when the project has tag jobs

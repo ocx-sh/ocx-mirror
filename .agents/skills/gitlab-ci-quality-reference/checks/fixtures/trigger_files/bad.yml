@@ -1,0 +1,13 @@
+# A trigger job names its child file; the include: local: of another file is not a child.
+include:
+  - local: /ci/other.yml
+
+child:
+  trigger:
+    include:
+      - local: ci/child.yml
+    strategy: mirror
+
+short:
+  trigger:
+    include: ci/short.yml

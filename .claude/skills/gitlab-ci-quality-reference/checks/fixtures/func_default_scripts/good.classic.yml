@@ -1,0 +1,7 @@
+# A top-level before_script with no run: job in the file.
+before_script:
+  - echo setup
+
+classic:
+  script:
+    - echo classic

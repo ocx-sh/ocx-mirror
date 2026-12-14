@@ -1,0 +1,14 @@
+# include: is resolved before jobs, so file-level variables are empty here.
+variables:
+  MYVAR: other/project
+  TEMPLATE_REF: main
+
+include:
+  - project: $MYVAR
+    ref: $TEMPLATE_REF
+    file: /ci/base.yml
+  - local: /ci/${LOCAL_DIR}/jobs.yml
+
+build:
+  script:
+    - echo build

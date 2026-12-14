@@ -1,0 +1,2 @@
+fixtures/credential_build/bad.yml:10: job publish (credential at line 8): run: npm ci
+fixtures/credential_build/bad.rootwrite.yml:11: job build (credential at line 8): run: make dist

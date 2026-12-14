@@ -1,0 +1,13 @@
+# Every job carries its own tags; global keys and hidden jobs are skipped.
+stages: [build]
+variables:
+  KEEP: "1"
+
+.base:
+  script:
+    - echo base
+
+job1:
+  tags: [example-runner]
+  script:
+    - echo one

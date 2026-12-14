@@ -1,0 +1,6 @@
+{
+  "valid": true,
+  "errors": [],
+  "warnings": [],
+  "merged_yaml": "---\nvariables:\n  MODE: 493\n  FLAG: true\n  PY: 3.1\n  T: 5400\n  KEPT: '0755'\n  NAME: release\n  N:\nbuild:\n  script:\n  - echo build\n"
+}

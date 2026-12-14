@@ -1,0 +1,10 @@
+fixtures/tag_release/bad.yml:17: fail-open ancestry test
+fixtures/tag_release/bad.yml:18: fail-open ancestry test
+fixtures/tag_release/bad.yml: no full fetch
+fixtures/tag_release/bad.noancestry.yml: no ancestry
+fixtures/tag_release/bad.noancestry.yml: no full fetch
+fixtures/tag_release/bad.multiline.yml:18: fail-open ancestry test
+fixtures/tag_release/bad.release.yml: no ancestry (release event, release: line 3, credential line 9)
+fixtures/tag_release/bad.quoted.yml: no ancestry
+fixtures/tag_release/bad.quoted.yml: no full fetch
+fixtures/tag_release/bad.ciflow.yml: read: tag namespace only

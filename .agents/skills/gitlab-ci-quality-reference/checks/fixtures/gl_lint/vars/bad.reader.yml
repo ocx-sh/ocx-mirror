@@ -1,0 +1,7 @@
+# A colon key and a wrapped script item must not stop the reader: the value is still found.
+build:image:
+  variables:
+    MODE: 0755
+  script:
+    - echo wrapped
+      item

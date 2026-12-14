@@ -1,0 +1,12 @@
+# Inputs reach the shell as text: in a list item, in a block scalar and on the key's own line.
+spec:
+  inputs:
+    name:
+    npx_version:
+---
+build:
+  script:
+    - echo "hello $[[ inputs.name ]]"
+    - |
+      npx dbot@$[[ inputs.npx_version ]] update
+  after_script: echo bye $[[ inputs.name ]]

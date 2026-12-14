@@ -1,0 +1,106 @@
+# release.yaml: a dispatch release of an action or reusable workflow as an immutable GitHub release (GHA-UNIT-18, 19, 22, GHA-FLOW-52).
+# Contents: trigger and inputs, prepare job (ref, version, tag and self-test checks), release job (draft, check, publish), floating major tag step.
+# Copy to .github/workflows/release.yml. Before the first run:
+#   1. Turn on release immutability in the repository settings (GHA-UNIT-19). It applies to new releases only (as of 2026-12 [GHA-F23]).
+#   2. Create the environment named release and require a reviewer on it (GHA-UNIT-19).
+#   3. If a tag ruleset covers v*, put the actor that moves the floating major tag in its bypass list (GHA-FLOW-53).
+#   4. The prepare job needs a green self-test.yml run on the dispatched commit. The self-test templates run on push to main, so a merged commit has one. Dispatch the release after that run ends.
+# Order: refuse bad inputs, create a draft, check it, publish it, then move the floating major tag. The version tag is created last, by publishing (GHA-FLOW-52).
+# A release that starts on a pushed tag uses the release-verify template of the reference skill instead (GHA-FLOW-50). Do not combine both triggers in one file.
+# Never publish with actions/publish-immutable-action (GHA-UNIT-20). Publish only full vX.Y.Z releases, and never a release named vMAJOR (GHA-UNIT-18).
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it (as of 2026-12 [GHA-F03]); the actionlint.yaml template of the reference skill carries it.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, as MAJOR.MINOR.PATCH with no v prefix.'
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: refuse a bad ref, a bad version or an existing tag
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ github.ref }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "release runs only on refs/heads/main, not $REF" >&2
+            exit 1
+          fi
+          if ! grep -E -q '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' <<<"$VERSION"; then
+            echo "version '$VERSION' is not MAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          if out=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" 2>&1); then
+            echo "tag v$VERSION already exists" >&2
+            exit 1
+          elif ! grep -q 'HTTP 404' <<<"$out"; then
+            echo "could not read tag v$VERSION: $out" >&2
+            exit 1
+          fi
+      - name: require a green self-test on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          n=$(gh run list --workflow self-test.yml --commit "$SHA" --status success --json databaseId --jq length)
+          if [ "$n" -lt 1 ]; then
+            echo "no successful self-test run for $SHA" >&2
+            exit 1
+          fi
+  release:
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    # The environment holds the reviewer gate (GHA-UNIT-19). A branch policy on it admits this dispatch from main.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: draft, check, publish
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tag="v$VERSION"
+          gh release create "$tag" --draft --target "$SHA" --title "$tag" --generate-notes
+          view=$(gh release view "$tag" --json isDraft,targetCommitish)
+          [ "$(printf '%s' "$view" | jq -r .isDraft)" = "true" ] || { echo "release $tag is not a draft" >&2; exit 1; }
+          [ "$(printf '%s' "$view" | jq -r .targetCommitish)" = "$SHA" ] || { echo "release $tag does not target $SHA" >&2; exit 1; }
+          gh release edit "$tag" --draft=false
+          gh release verify "$tag"
+      - name: move the floating major tag (1.0.0 and later only)
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          major=${VERSION%%.*}
+          # A 0.x unit publishes no floating tag: every 0.x minor may break (GHA-UNIT-22).
+          if [ "$major" = "0" ]; then
+            echo "no floating tag below 1.0"
+            exit 0
+          fi
+          # vMAJOR is a plain git tag, never a release (GHA-UNIT-18). Update it when it exists, create it otherwise.
+          if gh api "repos/$GH_REPO/git/ref/tags/v$major" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GH_REPO/git/refs/tags/v$major" -f sha="$SHA" -F force=true
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$major" -f sha="$SHA"
+          fi

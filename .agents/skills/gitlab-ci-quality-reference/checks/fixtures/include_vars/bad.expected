@@ -1,0 +1,3 @@
+fixtures/include_vars/bad.yml:7:   - project: $MYVAR
+fixtures/include_vars/bad.yml:8:     ref: $TEMPLATE_REF
+fixtures/include_vars/bad.yml:10:   - local: /ci/${LOCAL_DIR}/jobs.yml

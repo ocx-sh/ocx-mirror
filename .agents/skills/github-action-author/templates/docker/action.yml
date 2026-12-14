@@ -1,0 +1,21 @@
+# docker/action.yml: a Docker container action built from the Dockerfile next to it (GHA-UNIT-01, 15).
+# Copy action.yml and Dockerfile together. A Docker action runs on Linux runners only: state that in the README, because a Windows or macOS caller fails at job start (GHA-UNIT-01).
+# Prefer a composite or JavaScript action when the job does not need a container image.
+# Run the Gate of the github-actions-quality rule after editing: step 5 validates this file against the vendored schema.
+name: EXAMPLE unit
+description: One sentence that says what the action does for the consumer. Linux runners only.
+inputs:
+  target:
+    description: 'Path the tool works on, relative to the workspace. Default: the workspace root.'
+    required: false
+    default: '.'
+outputs:
+  result:
+    description: 'What the tool printed on stdout, one line.'
+runs:
+  using: docker
+  # A Dockerfile in this repository builds on every run. To skip the build, publish the image and write image: docker://registry/name:tag@sha256:<64 hex> (GHA-PIN-04).
+  image: Dockerfile
+  # exec-form args do not run in a shell, so ${{ }} here is plain text for the entrypoint, not shell expansion.
+  args:
+    - ${{ inputs.target }}

@@ -1,0 +1,6 @@
+spec:
+  inputs:
+---
+build:
+  script:
+    - echo build

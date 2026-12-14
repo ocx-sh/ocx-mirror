@@ -1,0 +1,10 @@
+spec:
+  inputs:
+    name:
+      type: string
+---
+exec:
+  command:
+    - sh
+    - -ec
+    - echo hello ${{ inputs.name }}

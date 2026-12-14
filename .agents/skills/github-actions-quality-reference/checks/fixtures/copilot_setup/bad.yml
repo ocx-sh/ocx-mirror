@@ -1,0 +1,16 @@
+name: Copilot Setup Steps
+on: workflow_dispatch
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-24.04
+    needs: other
+    env:
+      TOKEN: value
+    permissions:
+      contents: read
+    steps:
+      - run: echo setup
+  extra:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo extra

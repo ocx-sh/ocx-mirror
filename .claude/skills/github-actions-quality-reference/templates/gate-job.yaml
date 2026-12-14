@@ -1,0 +1,37 @@
+# gate-job.yaml: the aggregate gate job for branch protection (GHA-FLOW-01, GHA-FLOW-02). Copy the gate job into every workflow that feeds a required check.
+# Require only the check named "gate". Never require a matrix leg or a job that needs others. Keep the name constant and unique in the repository.
+# The gate runs on if: always(), so a failed, skipped or cancelled dependency still runs it. It fails unless every result is success or skipped.
+# A timed-out job reports cancelled, so the jq form fails closed on it. The contains(needs.*.result, ...) form must test cancelled as well as failure.
+# Add a job, add it to needs: below. Do not put paths, paths-ignore or branches filters on pull_request or merge_group in this workflow (GHA-FLOW-04).
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it [GHA-F29].
+name: ci
+on:
+  pull_request:
+  merge_group:
+permissions: {}
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Replace the zeros: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha  (GHA-PIN-02; v7.0.1 was current as of 2026-12 [GHA-F42])
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "replace with the real test command"
+  gate:
+    # always() is deliberate: the gate must run after a failed or cancelled dependency.
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'

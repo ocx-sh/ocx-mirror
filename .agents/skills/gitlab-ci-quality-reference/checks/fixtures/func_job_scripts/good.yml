@@ -1,0 +1,15 @@
+# One run: job with no script keys, and one classic script job.
+greet:
+  image: alpine:3.20
+  run:
+    - name: hello
+      func: registry.example.com/example-org/greet:1.2.3
+    - name: tidy
+      script: echo done
+
+classic:
+  image: alpine:3.20
+  script:
+    - echo classic
+  after_script:
+    - echo cleanup

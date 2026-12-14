@@ -1,0 +1,10 @@
+# inherit:variables: false arrives through a << merge.
+.guard: &guard
+  inherit:
+    variables: false
+
+downstream:
+  <<: *guard
+  trigger:
+    project: group/other
+    strategy: mirror

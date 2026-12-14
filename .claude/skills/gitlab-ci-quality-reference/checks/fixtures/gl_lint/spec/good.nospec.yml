@@ -1,0 +1,4 @@
+# No spec header: nothing to read.
+build:
+  script:
+    - echo build

@@ -1,0 +1,9 @@
+name: callee
+on: workflow_call
+permissions: {}
+jobs:
+  noop:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo noop

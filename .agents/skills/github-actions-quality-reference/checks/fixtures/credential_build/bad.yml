@@ -1,0 +1,15 @@
+name: release
+on: push
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - run: npm ci
+      - run: npm publish
+  inherits:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: cargo build --release

@@ -1,0 +1,69 @@
+# publish.gitlab-ci.yml: build and publish a function as an OCI image on a strict semver tag (GL-FUNC-09, 10, 17).
+# Experiment feature, subject to breaking changes, Runner 18.9 or newer (as of 2026-12 [GL-F37]). Write it only after the owner consented to Functions (GL-FUNC-01).
+# Copy to .gitlab-ci.yml, or include it. The tag IS the version: X.Y.Z with no v prefix and no +build. A release candidate is X.Y.Z-rc1, and it moves only its own tag.
+# Publish refuses to overwrite a released X.Y.Z. Fix a release by publishing the next patch. Never docker push, crane or skopeo a function (GL-FUNC-09).
+# Before the first release set a masked AND protected CI/CD variable PUBLISH_PASSWORD (a token with registry write scope) and a variable PUBLISH_USER, and protect the tag pattern (Settings, Repository, Protected tags), so an unprotected tag push cannot read the password (GL-SEC-11).
+# The ancestry job fails a tag that is not on the default branch, because a tag filter selects by name only (GL-FLOW-50). A manual publish from the default branch is the other shape GitLab's own function repositories use.
+# Never rely on a bare DOCKER_AUTH_CONFIG variable on Runner 19.6.2: the pull and the publish fail with 401 (GL-FUNC-10, [GL-F39]).
+# Not measured in a pipeline: version: ${{ vars.CI_COMMIT_TAG }}. Push an X.Y.Z-rc1 tag first and read the published tag before the real release.
+stages: [build, publish]
+
+default:
+  # Set the tag of the runner this project trusts. An untagged job runs on whichever runner takes untagged work (GL-SEC-20).
+  tags: [docker]
+
+# CI_COMMIT_BRANCH is empty in a tag pipeline, so fetch the default branch by name (GL-FLOW-50).
+ancestry:
+  stage: build
+  image: alpine:3.22
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/
+  before_script: [apk add --no-cache git]
+  script:
+    - git fetch origin "+refs/heads/$CI_DEFAULT_BRANCH:refs/remotes/origin/$CI_DEFAULT_BRANCH"
+    - git merge-base --is-ancestor "$CI_COMMIT_SHA" "origin/$CI_DEFAULT_BRANCH" || exit 1
+
+# A job with run: has no script:, before_script: or after_script:. A top-level or default: before_script is accepted and silently skipped (GL-FUNC-04).
+build_function:
+  stage: build
+  image: alpine:3.22
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/
+  run:
+    - name: build
+      func: builtin://function/oci/build
+      inputs:
+        version: ${{ vars.CI_COMMIT_TAG }}
+        platforms:
+          # A function that holds only scripts publishes once under generic/generic (GL-FUNC-17).
+          # A function that ships a native binary lists one key per os/arch its runners use, for example linux/amd64 and linux/arm64. An arm64-only image fails on an amd64 runner.
+          generic/generic:
+            # files: SOURCE path in the repository: path in the image. A function at the root is func.yml: func.yml.
+            # A function in greeter/ is greeter/func.yml: func.yml, with every sidecar file mapped the same way.
+            # The reverse (func.yml: greeter/func.yml) fails at build with: stat func.yml: no such file or directory.
+            files:
+              func.yml: func.yml
+  artifacts:
+    paths: [function-image.tar]
+    expire_in: 1 day
+
+publish_function:
+  stage: publish
+  image: alpine:3.22
+  needs: [build_function, ancestry]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/
+  run:
+    - name: login
+      func: builtin://docker/auth
+      inputs:
+        registry: ${{ vars.CI_REGISTRY }}
+        username: ${{ vars.PUBLISH_USER }}
+        password: ${{ vars.PUBLISH_PASSWORD }}
+    - name: publish
+      func: builtin://function/oci/publish
+      inputs:
+        archive: function-image.tar
+        to_repository: ${{ vars.CI_REGISTRY_IMAGE }}

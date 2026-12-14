@@ -1,0 +1,3 @@
+fixtures/gl_lint/trig/bad.yml:2: string-form: multi-project trigger without inherit: variables: false
+fixtures/gl_lint/trig/bad.yml:5: project-form: multi-project trigger without inherit: variables: false
+fixtures/gl_lint/trig/bad.yml:10: explicit-list: multi-project trigger without inherit: variables: false

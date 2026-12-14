@@ -1,0 +1,153 @@
+# Planted defects for gljobs.awk: a deploy-class job, two retry shapes and a trigger job.
+deploy:
+  stage: deploy
+  resource_group: $CI_COMMIT_REF_SLUG
+  environment: production
+  retry: 2
+  script:
+    - ./deploy.sh
+
+flaky-test:
+  stage: test
+  retry:
+    max: 3
+    when:
+      - script_failure
+      - runner_system_failure
+  script:
+    - ./run-tests.sh
+
+downstream:
+  stage: test
+  trigger:
+    include: child.yml
+    forward:
+      pipeline_variables: true
+      yaml_variables: false
+
+# A component job named from an input: gljobs reads quoted job names too.
+'$[[ inputs.job_name ]]-apply':
+  stage: deploy
+  environment: staging
+  script:
+    - ./apply.sh
+
+default:
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+
+env-only:
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  environment: staging
+  script:
+    - ./env.sh
+
+lock-only:
+  stage: test
+  resource_group: $CI_COMMIT_REF_SLUG
+  script:
+    - ./plan.sh
+
+legacy:
+  stage: test
+  only:
+    - main
+  script:
+    - ./legacy.sh
+
+# A job that pushes an image behind a resource_group is not lock-only.
+pusher:
+  stage: deploy
+  resource_group: $CI_COMMIT_REF_SLUG
+  script:
+    - docker push "$IMAGE"
+
+# A Pages deploy and a run: publish step are deploy-class.
+pages:
+  stage: deploy
+  script:
+    - ./build-site.sh
+  pages:
+    path_prefix: mr-$CI_MERGE_REQUEST_IID
+
+publish-function:
+  stage: deploy
+  run:
+    - name: login
+      func: builtin://docker/auth
+    - name: push
+      func: builtin://function/oci/publish
+
+# Rules that come through !reference are read, not reported as missing.
+by-reference:
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  resource_group: production
+  rules: !reference [.deploy-rules, rules]
+  script:
+    - ./deploy.sh
+
+# A trigger job that takes its keys from an anchor is told to read it.
+merged-trigger:
+  <<: *common
+  stage: test
+  trigger:
+    include: child.yml
+
+# An environment that only scopes variables for a build: artifacts, no url, no resource_group.
+package:
+  stage: build
+  environment:
+    name: signing
+  artifacts:
+    paths: [dist/]
+  script:
+    - ./package.sh
+
+# A plain image push in script: is deploy-class by the rule's terms; the line says to read the tag.
+build-image:
+  stage: build
+  script:
+    - docker push "$CI_REGISTRY_IMAGE:latest"
+
+# A run: step that hands a token to a function named by a variable publishes.
+release-by-variable:
+  stage: deploy
+  run:
+    - name: release
+      func: ${{ vars.RELEASE_FUNC }}
+      inputs:
+        project_token: ${{ vars.TOKEN }}
+
+# A read-only verify job: one read line, no deploy findings.
+smoke:
+  stage: test
+  environment:
+    name: staging
+    action: verify
+  script:
+    - ./smoke.sh
+
+# A child of a hidden parent in a file that has run: jobs: the parent is not seen here.
+rc-publish:
+  extends: .publish
+  stage: deploy
+  script:
+    - ./publish.sh
+
+# A deploy whose rules test a variable the workflow sets.
+by-type:
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  resource_group: production
+  rules:
+    - if: $PIPELINE_TYPE == "default-branch"
+  script:
+    - ./deploy.sh

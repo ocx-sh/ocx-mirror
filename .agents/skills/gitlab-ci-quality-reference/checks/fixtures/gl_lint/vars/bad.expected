@@ -1,0 +1,12 @@
+fixtures/gl_lint/vars/bad.reader.yml:4: MODE: 0755 is read as 493
+fixtures/gl_lint/vars/bad.yml:3: FILE_MODE: 0755 is read as 493
+fixtures/gl_lint/vars/bad.yml:4: PY_VERSION: 1.10 is read as 1.1
+fixtures/gl_lint/vars/bad.yml:5: DEBUG: yes is read as true
+fixtures/gl_lint/vars/bad.yml:6: TIMEOUT: 1:30:00 is read as 5400
+fixtures/gl_lint/vars/bad.yml:7: MASK: 0x1F is read as 31
+fixtures/gl_lint/vars/bad.yml:8: COUNT: 1_000 is read as 1000
+fixtures/gl_lint/vars/bad.yml:9: EMPTY: ~ is read as null
+fixtures/gl_lint/vars/bad.yml:10: RELEASE_DATE: 2026-12-11 is read as a timestamp
+fixtures/gl_lint/vars/bad.yml:11: DOC: 0755 is read as 493
+fixtures/gl_lint/vars/bad.yml:17: SHORT: 012345 is read as 5349
+fixtures/gl_lint/vars/bad.yml:19: script item is a mapping, quote it

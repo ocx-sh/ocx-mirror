@@ -1,0 +1,7 @@
+name: example-setup
+description: a committed local composite action
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo setup

@@ -1,0 +1,40 @@
+# actionlint.yaml: staleness shim for actionlint 1.7.12 [GHA-F01, GHA-F03] (GHA-GATE-03, GHA-FLOW-27). Copy to .github/actionlint.yaml at the git root.
+# Every entry silences a message about valid GitHub syntax that the pinned release does not know yet. It is not a style choice.
+# Never add a catch-all regex such as '.*'. Never add an entry for a message that is not staleness. Never delete the keyword to silence the linter.
+# At every actionlint pin bump, run `actionlint -verbose` and delete each entry the new release accepts: the filtered count must equal the shimmed uses.
+self-hosted-runner:
+  labels:
+    # Delete both labels at the actionlint release that knows them [GHA-F29]. They are GitHub-hosted labels, not self-hosted runners.
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
+    # Hosted arm64 Windows 11 with Visual Studio 2026: listed in GitHub's hosted-runner table (read 2026-12-11), unknown to actionlint 1.7.12 (7 jobs in otel). Delete at the release that knows it [GHA-F29].
+    - windows-11-vs2026-arm
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      # cache-mode on a workflow or job. Delete at the actionlint release that accepts it [GHA-F14].
+      - 'unexpected key "cache-mode" for "(workflow|job)" section'
+      # concurrency.queue. Delete at the actionlint release that accepts it [GHA-F31].
+      - 'unexpected key "queue" for "concurrency" section'
+      # permission scopes added after the pinned release. Delete each scope at the release that accepts it [GHA-F03].
+      - 'unknown permission scope "(code-quality|copilot-requests|vulnerability-alerts)"'
+      # job context properties documented since 2026 (github docs: contexts, job context; not on GHES). Delete at the release that knows them [GHA-F03].
+      - 'property "(workflow_ref|workflow_sha|workflow_repository|workflow_file_path)" is not defined in object type'
+      # self-repository syntax in a step uses:. Delete both $/ entries at the release that accepts it, and remove the zizmor self-repository exception with them [GHA-F33].
+      - 'specifying action "\$/[^"]*" in invalid format because ref is missing'
+      # self-repository syntax in a reusable-workflow uses:.
+      - 'reusable workflow call "\$/.+" at "uses" is not following the format'
+# Larger-runner and third-party runner labels (ubuntu-latest-16-core-oss, depot-ubuntu-24.04-16, namespace-profile-...) are configuration, not staleness:
+# add each one under self-hosted-runner.labels above with a comment that names the provider. Never delete the label from the workflow.
+# A third staleness class: actionlint bundles an old input list for popular actions, so a new valid input prints 'input "X" is not defined in action "owner/repo@vN"'. Check the action's action.yml at the pinned SHA, then add ONE entry that names the action, with its deletion trigger (never a catch-all):
+#   - 'input "[a-z_-]+" is not defined in action "anthropics/claude-code-action@v[0-9]+"'
+# An input with a hyphen needs the hyphen in the class, and the same stale table prints a twin for a required input it does not know: 'missing input "app-id" which is required by action ...'. Measured with actions/create-github-app-token@v3 and its client-id input (polars, otel); shim both messages for that one action:
+#   - 'input "client-id" is not defined in action "actions/create-github-app-token@v[0-9]+"'
+#   - 'missing input "app-id" which is required by action "actions/create-github-app-token@v[0-9]+"'
+# The GitHub-hosted egress firewall runner label ubuntu-24.04-firewall is a label: list it under self-hosted-runner.labels with a comment that names GitHub.
+# Not shimmed on purpose: the step keys background, parallel, wait, wait-all and cancel [GHA-F32]. Inside a composite action.yml they are a real error.
+# A workflow that uses them gets its own entry, scoped to that workflow file, with a comment naming the file and the deletion trigger. actionlint 1.7.12 prints these two messages for them:
+#   background, parallel: unexpected key "background" for step to run shell command. expected one of ...
+#   a step that holds only wait or wait-all: step must run script with "run" section or run action with "uses" section
+# A third class follows a parallel: group: step ids declared inside the group become invisible, so every later read errors with 'property "pr-base" is not defined in object type {}' (core size-report.yml). Scope one entry to that file, e.g. 'property "[a-z-]+" is not defined in object type \{\}', and read the whole file by hand: the cascade hides real expression errors there.
+# Also not shimmed: a top-level workflow `description:` (undocumented, GitHub ignores it: delete it) and 'input "X" is typed as string by reusable workflow ... bool value cannot be assigned' (quote the value).

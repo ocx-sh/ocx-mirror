@@ -1,0 +1,39 @@
+name: example
+on: pull_request
+permissions: {}
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          path: dir1
+          persist-credentials: false
+      - uses: ./dir1
+  foreign:
+    runs-on: ubuntu-24.04
+    id-token: write
+    permissions:
+      contents: read
+    steps:
+      - name: other
+        uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          path: shared
+          repository: example-org/shared-workflows
+          ref: main
+      - uses: ./shared/actions/setup
+      - uses: ./missing
+  own:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          repository: Example-Org/This-Repo
+          path: me
+      - uses: ./me

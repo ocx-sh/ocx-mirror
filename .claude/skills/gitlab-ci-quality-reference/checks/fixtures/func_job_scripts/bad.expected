@@ -1,0 +1,2 @@
+fixtures/func_job_scripts/bad.yml:2: greet: run: with a job-level script
+fixtures/func_job_scripts/bad.yml:10: cleanup: run: with a job-level script

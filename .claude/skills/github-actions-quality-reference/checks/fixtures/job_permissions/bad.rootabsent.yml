@@ -1,0 +1,7 @@
+name: example
+on: push
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo validate

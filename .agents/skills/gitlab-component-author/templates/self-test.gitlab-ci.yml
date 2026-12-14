@@ -1,0 +1,122 @@
+# self-test.gitlab-ci.yml: the root .gitlab-ci.yml of a component project. It tests the component exactly as a consumer receives it and releases on a SemVer tag (GL-CAT-01, 02, 04 to 07).
+# Contents: include, stages and variables, workflow rules, check-tag, assert-job-added, assert-job-count, variants (commented), check-readme, ancestry, release.
+# Copy to .gitlab-ci.yml. Replace the two markers: the component name (example) and the emitted job names (example-default, example-strict).
+# A component project that ships several components includes each one at @$CI_COMMIT_SHA, and the count of includes equals the count of files under templates/ (GL-CAT-01).
+# Run before you push: gitlab-ci-local with the GL-GATE-12 preparation (see the gitlab-ci-quality-reference lint-and-local file), then the Gate of the gitlab-ci-quality rule.
+include:
+  # The commit under test, never a tag, branch or ~latest (GL-CAT-01). $CI_SERVER_FQDN, never a literal host (GL-COMP-05).
+  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/example@$CI_COMMIT_SHA
+    inputs:
+      job_name: example-default
+  # A second include with a distinct job_name proves the names do not collide (GL-CAT-02).
+  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/example@$CI_COMMIT_SHA
+    inputs:
+      job_name: example-strict
+      greeting: strict
+
+stages: [.pre, test, release]
+
+default:
+  # Set the tag of the runner this project trusts. An untagged job runs on whichever runner takes untagged work (GL-SEC-20).
+  tags: [docker]
+
+variables:
+  # SemVer 2.0.0 without build metadata and without a v prefix, in RE2 syntax. Rejects 1.0, 01.0.0 and 1.0.0+build.1 (GL-CAT-06).
+  # For a project that tags with a v prefix, use: '/^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/'
+  # Pick one tag form per project and keep it.
+  SEMVER_TAG: '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/'
+  # The release: keyword needs glab 1.58.0 or later on the job image (GL-CAT-04). One exact tag, bumped by the dependency bot (GL-CAT-05, as of 2026-12 [GL-F12], [GL-F13]).
+  RELEASE_IMAGE: registry.gitlab.com/gitlab-org/cli:v1.138.0
+  README_IMAGE: python:3.13.1-alpine3.21
+
+# Branch mode: one pipeline per push, tag pipelines admitted (GL-FLOW-03). Every job below needs no rules of its own in this mode.
+# Switch to MR mode only after every job carries rules (GL-FLOW-02): the MR-event accept rule, then the open-MR guard, then branch, then tag.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+# A tag that is not SemVer must fail loudly, never skip the release in a green pipeline (GL-CAT-06).
+check-tag:
+  stage: .pre
+  image: alpine:3.22
+  rules:
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_TAG !~ $SEMVER_TAG
+  script:
+    - echo "tag '$CI_COMMIT_TAG' is not SemVer (X.Y.Z or X.Y.Z-pre.N)" >&2
+    - exit 1
+
+# Existence test: needs: fails pipeline creation when the component stops emitting a job (GL-CAT-02).
+assert-job-added:
+  stage: test
+  image: alpine:3.22
+  needs: [example-default, example-strict]
+  script: [echo "component jobs example-default and example-strict are in the pipeline and passed"]
+
+# Existence test: exactly one job of each name. Compare .name exactly, never with contains(), and send the job token with --fail (GL-CAT-02).
+assert-job-count:
+  stage: test
+  image: alpine:3.22
+  needs: []
+  before_script: [apk add --no-cache curl jq]
+  script:
+    - |
+      route="$CI_API_V4_URL/projects/$CI_PROJECT_ID/pipelines/$CI_PIPELINE_ID/jobs?per_page=100"
+      curl --silent --fail --header "JOB-TOKEN: $CI_JOB_TOKEN" "$route" > jobs.json
+      for name in example-default example-strict; do
+        count=$(jq --arg n "$name" '[.[] | select(.name == $n)] | length' jobs.json)
+        test "$count" = "1" || { echo "expected 1 job $name, found $count" >&2; exit 1; }
+      done
+
+# Input variants in a child pipeline. A trigger without strategy: mirror leaves the parent green when the child fails (GL-FLOW-21).
+# Uncomment and add tests/variants/<name>.gitlab-ci.yml files that include the component with other inputs.
+# variants:
+#   stage: test
+#   needs: []
+#   trigger:
+#     include: tests/variants/$VARIANT.gitlab-ci.yml
+#     strategy: mirror
+#   parallel:
+#     matrix:
+#       - VARIANT: [default, strict]
+
+# The README input table must equal the spec (GL-CAT-09). Copy the generator from templates/gen-readme-inputs.py of this skill to .gitlab/scripts/gen-readme-inputs.py.
+check-readme:
+  stage: test
+  image: $README_IMAGE
+  needs: []
+  before_script: [pip install --quiet pyyaml==6.0.2]
+  script: [python3 .gitlab/scripts/gen-readme-inputs.py --check]
+
+# A tag release publishes only a commit on the default branch. CI_COMMIT_BRANCH is empty in a tag pipeline, so fetch the branch by name (GL-FLOW-50).
+ancestry:
+  stage: test
+  image: alpine:3.22
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG =~ $SEMVER_TAG
+  before_script: [apk add --no-cache git]
+  script:
+    - git fetch origin "+refs/heads/$CI_DEFAULT_BRANCH:refs/remotes/origin/$CI_DEFAULT_BRANCH"
+    - git merge-base --is-ancestor "$CI_COMMIT_SHA" "origin/$CI_DEFAULT_BRANCH" || exit 1
+
+# One release: job, in the last stage, with no needs: it starts only after every earlier job passed (GL-CAT-04, GL-CAT-07).
+# Never tag from an agent on its own initiative: the owner approves the exact green SHA first (GL-CAT-08).
+release:
+  stage: release
+  image: $RELEASE_IMAGE
+  rules:
+    - if: $CI_COMMIT_TAG =~ $SEMVER_TAG
+  variables:
+    GLAB_ENABLE_CI_AUTOLOGIN: "true"
+  script:
+    # Changelog API with job-token auth needs GitLab 17.7 or later (as of 2026-12). Write to a file first: a pipe hides a failed request.
+    - glab api "projects/$CI_PROJECT_ID/repository/changelog?version=$CI_COMMIT_TAG" > changelog.json
+    - jq -r '.notes' changelog.json > RELEASE_NOTES.md
+    - test -s RELEASE_NOTES.md || echo "Release $CI_COMMIT_TAG" > RELEASE_NOTES.md
+  release:
+    tag_name: $CI_COMMIT_TAG
+    description: ./RELEASE_NOTES.md

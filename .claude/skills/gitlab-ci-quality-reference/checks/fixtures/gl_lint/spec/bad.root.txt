@@ -1,0 +1,10 @@
+# A pipeline-level header: merge request, branch and tag pipelines cannot supply inputs.
+spec:
+  inputs:
+    environment:
+      type: string
+      description: "no default"
+---
+deploy:
+  script:
+    - echo "$[[ inputs.environment ]]"

@@ -1,0 +1,9 @@
+name: stale
+on: schedule
+permissions:
+  issues: write
+jobs:
+  stale:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo stale

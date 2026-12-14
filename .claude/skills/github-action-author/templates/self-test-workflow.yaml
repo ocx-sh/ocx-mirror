@@ -1,0 +1,43 @@
+# self-test-workflow.yaml: call a reusable workflow at the commit under review and assert its outputs (GHA-UNIT-16).
+# Copy to .github/workflows/self-test.yml and replace the EXAMPLE lines. An action uses self-test-action.yaml instead.
+# Keep ./ in the caller: actionlint 1.7.12 checks the interface (input names, types, secrets) at a ./ call and at no $/ call (as of 2026-12 [GHA-F03]).
+# The call carries a zizmor ignore for self-repository: that audit is the reviewed cost of the ./ test caller (GHA-UNIT-09). Keep the comment and its reason.
+# Plant a wrong expected value once and watch the job go red before you trust it.
+# push to main puts a run on the merge commit: the release workflow requires a green run of this file on the commit it releases.
+# This job feeds branch protection only through an aggregate gate job: copy the gate: job of the gate-job template of the reference skill into this file and set its needs: to every job below (GHA-FLOW-01).
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it (as of 2026-12 [GHA-F03]); the actionlint.yaml template of the reference skill carries it.
+name: self-test
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  workflow:
+    # A reusable workflow is called at the job level and its outputs are read from a second job.
+    uses: ./.github/workflows/EXAMPLE.yml # zizmor: ignore[self-repository] the test caller runs the unit at the commit under review (GHA-UNIT-09)
+    permissions:
+      contents: read
+    with:
+      dry-run: true
+    secrets:
+      EXAMPLE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  workflow-assert:
+    needs: workflow
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: assert outputs
+        env:
+          RESULT: ${{ needs.workflow.outputs.result }}
+        run: |
+          if [ "$RESULT" != "done" ]; then
+            echo "output result was '$RESULT', expected 'done'" >&2
+            exit 1
+          fi

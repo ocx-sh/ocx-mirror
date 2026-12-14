@@ -1,0 +1,33 @@
+# dist-check.yaml: rebuild dist/ in CI and fail on drift for a JavaScript action (GHA-UNIT-14).
+# Copy to .github/workflows/dist-check.yml. Add its job to the needs: of the aggregate gate job when the workflow feeds a required check (GHA-FLOW-01).
+# The build command is the one in package.json. A project with its own bundler keeps its own command: the three commands are npm ci, the build, git diff --exit-code -- dist/.
+# runs-on ubuntu-26.04 needs the label shim in actionlint.yaml until the pinned actionlint knows it (as of 2026-12 [GHA-F03]); the actionlint.yaml template of the reference skill carries it.
+name: dist-check
+on:
+  pull_request:
+  merge_group:
+permissions: {}
+concurrency:
+  group: dist-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  dist:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Replace the zeros: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha  (GHA-PIN-02; v7.0.1 was current as of 2026-12 [GHA-F42])
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      # Replace the zeros: gh api repos/actions/setup-node/commits/v7.2.0 --jq .sha  (v7.2.0 was current as of 2026-12 [GHA-F42])
+      - uses: actions/setup-node@0000000000000000000000000000000000000000 # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: rebuild dist and fail on drift
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          git diff --exit-code -- dist/

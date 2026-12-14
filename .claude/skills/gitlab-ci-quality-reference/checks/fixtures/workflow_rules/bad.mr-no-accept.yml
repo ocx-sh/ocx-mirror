@@ -1,0 +1,10 @@
+# Jobs run on merge request events, but the workflow admits only branch pipelines: no MR pipeline is ever created.
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+test:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - echo test

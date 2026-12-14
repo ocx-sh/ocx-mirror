@@ -1,0 +1,7 @@
+fixtures/image_refs/bad.yml:3:   image: python [MUST]
+fixtures/image_refs/bad.yml:5:   image: node:latest [MUST]
+fixtures/image_refs/bad.yml:8:     name: alpine:slim [SHOULD]
+fixtures/image_refs/bad.yml:12:     - name: redis:stable [SHOULD]
+fixtures/image_refs/bad.yml:14:   image: registry.example:5000/team/app [MUST]
+fixtures/image_refs/bad.yml:16:   image: ubuntu:jammy [SHOULD]
+fixtures/image_refs/bad.yml:19:     CI_IMAGE: "$CI_REGISTRY_IMAGE/releaser:latest" [MUST]

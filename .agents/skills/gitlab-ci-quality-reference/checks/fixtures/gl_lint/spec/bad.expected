@@ -1,0 +1,14 @@
+fixtures/gl_lint/spec/bad.empty.yml:2: EMPTYINPUTS
+fixtures/gl_lint/spec/bad.yml:6: UNTYPED flag
+fixtures/gl_lint/spec/bad.yml:9: UNKNOWNKEY mode
+fixtures/gl_lint/spec/bad.yml:9: BADTYPE mode
+fixtures/gl_lint/spec/bad.yml:13: REGEXSLASH version_re
+fixtures/gl_lint/spec/bad.yml:13: REGEXANCHOR version_re
+fixtures/gl_lint/spec/bad.yml:13: REGEXDEFAULT version_re
+fixtures/gl_lint/spec/bad.yml:18: REGEXTYPE count
+fixtures/gl_lint/spec/bad.yml:23: REGEXDEFAULT pinned
+fixtures/gl_lint/spec/bad.yml:28: OPTDEFAULT stage_name
+fixtures/gl_lint/spec/bad.yml:33: RULESDEFAULT job_rules
+fixtures/gl_lint/spec/bad.yml:37: HEADERCTX tag
+fixtures/gl_lint/spec/bad.yml:40: VARDEFAULT token (literal text, review the use site)
+fixtures/gl_lint/spec/bad.yml:43: NODESC bare

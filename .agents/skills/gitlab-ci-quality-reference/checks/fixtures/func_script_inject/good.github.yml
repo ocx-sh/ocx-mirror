@@ -1,0 +1,8 @@
+# A GitHub workflow uses ${{ }} in run: and is out of scope for this check.
+name: build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.sha }}"

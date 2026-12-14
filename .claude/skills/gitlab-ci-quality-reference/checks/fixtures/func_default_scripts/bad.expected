@@ -1,0 +1,2 @@
+fixtures/func_default_scripts/bad.default.yml: run: job beside a top-level or default: before_script or after_script
+fixtures/func_default_scripts/bad.top.yml: run: job beside a top-level or default: before_script or after_script

@@ -1,0 +1,8 @@
+# A shell -c command that holds ${{ }}: flow form and block-list form.
+spec:
+  inputs:
+    name:
+      type: string
+---
+exec:
+  command: [bash, -c, "echo hello ${{ inputs.name }}"]

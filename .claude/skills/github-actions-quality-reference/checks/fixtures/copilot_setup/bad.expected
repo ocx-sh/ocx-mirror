@@ -1,0 +1,10 @@
+fixtures/copilot_setup/bad.yml:6: key needs
+fixtures/copilot_setup/bad.yml:7: key env
+fixtures/copilot_setup/bad.yml:13: job extra
+fixtures/copilot_setup/bad.yml: jobs: 2 (want 1)
+fixtures/copilot_setup/bad.yml: timeout-minutes missing (SHOULD)
+fixtures/copilot_setup/bad.4space.yml:6: key env
+fixtures/copilot_setup/bad.4space.yml: timeout-minutes missing (SHOULD)
+fixtures/copilot_setup/bad.perms.yml:6: timeout-minutes 90 (want 1 to 59)
+fixtures/copilot_setup/bad.perms.yml:8: permissions contents: write
+fixtures/copilot_setup/bad.perms.yml:9: permissions issues: read

@@ -1,0 +1,2 @@
+fixtures/include_ref/bad.yml:3: project: group/templates has no ref:
+fixtures/include_ref/bad.yml:8: project: group/third has no ref:

@@ -1,0 +1,11 @@
+# A spec header file with a complex mapping key: the reader does not support it, so the header is not linted.
+spec:
+  inputs:
+    first:
+      description: one
+? [a, b]
+: value
+---
+build:
+  script:
+    - echo build

@@ -1,0 +1,7 @@
+fixtures/run_expr/bad.yml:13: [event] ${{ github.event.issue.title }}
+fixtures/run_expr/bad.yml:15: [event] ${{ github.head_ref }}
+fixtures/run_expr/bad.yml:21: [event] ${{ github.event.comment.body }}
+fixtures/run_expr/bad.yml:22: [event] ${{ inputs.flag && github.head_ref || 'none' }}
+fixtures/run_expr/bad.yml:17: [output] ${{ steps.meta.outputs.tag }}
+fixtures/run_expr/bad.matrixdyn.yml:13: [matrix] ${{ matrix.target }}
+fixtures/run_expr/bad.matrixlit.yml: 1 matrix.* expression(s) in run bodies; the matrix values are literals (read none)

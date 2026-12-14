@@ -1,0 +1,18 @@
+# A final bare when: always admits every pipeline, tags included, and MR events.
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - when: always
+
+release:
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - echo release
+
+test:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - echo test

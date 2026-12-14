@@ -1,0 +1,10 @@
+# A default: after_script beside a run: job. The runner skips it without a warning.
+default:
+  after_script:
+    - echo cleanup
+
+greet:
+  image: alpine:3.20
+  run:
+    - name: hello
+      func: registry.example.com/example-org/greet:1.2.3

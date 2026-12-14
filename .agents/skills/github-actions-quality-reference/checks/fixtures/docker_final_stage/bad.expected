@@ -1,0 +1,2 @@
+bad/Dockerfile:7: USER in the final stage (MUST)
+bad/Dockerfile:8: WORKDIR in the final stage (SHOULD)

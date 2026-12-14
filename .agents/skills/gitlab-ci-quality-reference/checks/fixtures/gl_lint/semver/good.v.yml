@@ -1,0 +1,9 @@
+# The v-prefixed form.
+variables:
+  SEMVER_TAG: '/^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/'
+
+release:
+  rules:
+    - if: $CI_COMMIT_TAG =~ $SEMVER_TAG
+  script:
+    - echo release

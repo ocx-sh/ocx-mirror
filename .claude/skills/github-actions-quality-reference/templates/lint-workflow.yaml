@@ -1,0 +1,117 @@
+# lint-workflow.yaml: the CI lint gate for GitHub Actions files. Copy to .github/workflows/lint-workflows.yml. Gate rows: GHA-GATE-01 to 11 and 15, GHA-PIN-09, GHA-FLOW-01, GHA-FLOW-32.
+# Needs in the repository: .github/actionlint.yaml and .github/zizmor.yml (the two sibling templates), and .github/schemas/github-action.json when an action.yml exists.
+# Vendor the SchemaStore schema into .github/schemas/ and record its blob hash in a header comment or a sidecar file; never fetch it at gate time (GHA-GATE-15) [GHA-F11].
+# Tool pins as of 2026-12: actionlint 1.7.12 [GHA-F01], zizmor 1.33.1 [GHA-F04], check-jsonschema 0.40.0 [GHA-F10]. Raise a pin only after re-running the planted fixtures.
+# Replace each 0000... SHA below: gh api repos/actions/checkout/commits/v7.0.1 --jq .sha (GHA-PIN-02). v7.0.1 was current as of 2026-12 [GHA-F42].
+# The job names the three report lines that GHA-GATE-11 requires. A log without them counts as failed.
+# The workflow has no paths filter: it feeds a required check (GHA-FLOW-04). Require only the check named "gate" (GHA-FLOW-02).
+name: lint-workflows
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    # Weekly run on the default branch: advisories arrive after merge (GHA-PIN-09). A fixed minute other than 0 (GHA-FLOW-29).
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: lint-workflows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint, zizmor and check-jsonschema at pinned versions
+        env:
+          ACTIONLINT_VERSION: '1.7.12'
+          # Linux amd64 archive digest [GHA-F02]. Take a new digest from the release page, never from a file beside the download (GHA-PIN-05).
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/actionlint.tgz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP/bin" actionlint
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet zizmor==1.33.1 check-jsonschema==0.40.0
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Gate
+        run: |
+          fail=0
+          wf() { git ls-files -z --cached --others --exclude-standard -- ':(glob).github/workflow[s]/*.yml' ':(glob).github/workflow[s]/*.yaml'; }
+          acts() { git ls-files -z --cached --others --exclude-standard -- ':(glob)**/action.yml' ':(glob)**/action.yaml'; }
+          n_wf=$(wf | tr -cd '\0' | wc -c)
+          n_act=$(acts | tr -cd '\0' | wc -c)
+          [ "$n_wf" -gt 0 ] || { echo "gate: no workflow file listed"; fail=1; }
+
+          # 1 shellcheck: without it actionlint skips every run: body (GHA-GATE-04)
+          command -v shellcheck >/dev/null || { echo "gate: shellcheck is not on PATH"; fail=1; }
+
+          # 2 actionlint, from the repository root, workflows only, staleness shim in .github/actionlint.yaml (GHA-GATE-02, 03, 05)
+          wf | xargs -0 -r actionlint || fail=1
+
+          # 3 zizmor, online, pedantic. Any non-zero exit fails: 1 to 3 is a tool error, 11 to 14 is a finding (GHA-GATE-06, GHA-PIN-09)
+          [ -n "$GH_TOKEN" ] || { echo "gate: GH_TOKEN is empty, zizmor would run offline"; fail=1; }
+          zrc=0
+          zizmor --persona=pedantic --min-severity=low --format=plain . 2>"$RUNNER_TEMP/zizmor.err" || zrc=$?
+          cat "$RUNNER_TEMP/zizmor.err" >&2
+          [ "$zrc" -eq 0 ] || { echo "gate: zizmor exit $zrc"; fail=1; }
+          # 4 a degraded zizmor is not a green one (GHA-GATE-08)
+          if grep -F -e 'failed to validate' -e 'failed to parse input' -e 'no commit matching' -e 'request error while accessing GitHub API' -e 'offline mode' -e 'fatal:' "$RUNNER_TEMP/zizmor.err"; then
+            echo "gate: zizmor ran degraded"; fail=1
+          fi
+
+          # 5 action.yml schema layer, vendored schema (GHA-GATE-15)
+          if [ "$n_act" -gt 0 ]; then
+            [ -f .github/schemas/github-action.json ] || { echo "gate: .github/schemas/github-action.json is missing"; fail=1; }
+            acts | xargs -0 -r check-jsonschema --schemafile .github/schemas/github-action.json || fail=1
+            # 6 what neither tool nor the schema reads (GHA-GATE-10)
+            hits=$(acts | xargs -0 -r grep -n -E -e '::(set-output|save-state)' -e "using:[[:space:]]*.?node(12|16|20)")
+            [ -z "$hits" ] || { printf '%s\n' "$hits"; fail=1; }
+          fi
+
+          # The three report lines (GHA-GATE-11)
+          echo "ran: actionlint $(actionlint --version | head -n 1), zizmor $(zizmor --version | cut -d ' ' -f 2) persona=pedantic online=yes, shellcheck $(shellcheck --version | sed -n 's/^version: //p'), workflows=$n_wf, actions=$n_act"
+          [ "$n_act" -gt 0 ] && echo "did not run: codeql, poutine, octoscan" || echo "did not run: check-jsonschema (no action.yml), codeql, poutine, octoscan"
+          echo "green does not cover: GHA-FLOW-06, GHA-FLOW-09, GHA-FLOW-12, GHA-FLOW-14, GHA-FLOW-24, GHA-FLOW-26, GHA-FLOW-28, GHA-TOK (permission choice versus need), GHA-SEC-05, GHA-SEC-06, GHA-CACHE-02, GHA-PIN-04 (the FROM line of a Dockerfile named by runs.image)"
+          exit "$fail"
+  gate:
+    # always() is deliberate: the gate runs after a failed or cancelled lint job and fails closed (GHA-FLOW-01).
+    if: always()
+    needs: [lint]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s' "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'
+  alert:
+    # A scheduled run that fails notifies the last person who edited the cron line, who may have left. Open one issue instead (GHA-FLOW-32).
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    needs: [lint, gate]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='Scheduled workflow lint failed'
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "Run: $RUN_URL"
+          fi

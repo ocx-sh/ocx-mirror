@@ -1,0 +1,17 @@
+# Substitution runs before the shell, so an input or a commit message becomes shell source.
+greet:
+  image: alpine:3.20
+  run:
+    - name: hello
+      script: echo "hello ${{ inputs.name }}"
+    - name: block
+      script: |
+        echo "${{ vars.CI_COMMIT_MESSAGE }}"
+    - name: listed
+      script:
+        - echo "${{ inputs.name }}"
+# One exempt value in an expression does not exempt the others.
+mixed:
+  run:
+    - name: tag
+      script: echo "${{ vars.CI_COMMIT_REF_NAME + vars.CI_PIPELINE_IID }}"

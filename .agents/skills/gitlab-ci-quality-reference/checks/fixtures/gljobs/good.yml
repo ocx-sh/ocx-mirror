@@ -1,0 +1,90 @@
+# The same jobs written to the rules: explicit interruptible, timeout, ref rules, a typed retry map,
+# a mirrored trigger that inherits nothing.
+default:
+  timeout: 15 minutes
+
+.hidden-base:
+  retry: 2
+
+deploy:
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  resource_group: production
+  environment:
+    name: production
+    deployment_tier: production
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+  script:
+    - ./deploy.sh
+
+flaky-test:
+  stage: test
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - runner_external_dependency_failure
+      - runner_interrupted
+  script:
+    - ./run-tests.sh
+
+downstream:
+  stage: test
+  inherit:
+    variables: false
+  trigger:
+    include: child.yml
+    strategy: mirror
+
+'$[[ inputs.job_name ]]-apply':
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  resource_group: staging
+  environment: staging
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - ./apply.sh
+
+# A stop job for an environment needs no resource_group.
+stop-review:
+  stage: deploy
+  interruptible: false
+  timeout: 5 minutes
+  environment:
+    name: review/$CI_COMMIT_REF_SLUG
+    action: stop
+  script:
+    - ./stop.sh
+
+# retry: 0 disables an inherited retry.
+scanner:
+  stage: test
+  retry: 0
+  script:
+    - ./scan.sh
+
+# A deploy ruled by a branch variable, and a retry on a stuck start is read elsewhere (see bad.yml).
+env-branch-deploy:
+  stage: deploy
+  interruptible: false
+  timeout: 15 minutes
+  environment:
+    name: dev
+    deployment_tier: development
+  resource_group: dev
+  rules:
+    - if: $CI_COMMIT_BRANCH == $DEV_BRANCH
+  script:
+    - ./deploy.sh
+
+# A job that extends a hidden parent, in a file with no run: job, prints nothing.
+child:
+  extends: .hidden-base
+  stage: test
+  script:
+    - ./child.sh

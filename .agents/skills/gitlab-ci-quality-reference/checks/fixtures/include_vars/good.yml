@@ -1,0 +1,11 @@
+# Only include-time variables, inputs and component SHA references.
+include:
+  - project: $CI_PROJECT_NAMESPACE/shared
+    ref: $CI_COMMIT_REF_NAME
+    file: /ci/base.yml
+  - component: $CI_SERVER_FQDN/example-org/example-component/lint@$CI_COMMIT_SHA
+  - local: /ci/$[[ inputs.dir ]]/jobs.yml
+
+build:
+  script:
+    - echo "$MYVAR $TEMPLATE_REF"

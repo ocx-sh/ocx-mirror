@@ -1,0 +1,2 @@
+fixtures/composite_prepost/bad.yml:5: composite action declares post
+fixtures/composite_prepost/bad.yml:6: composite action declares post-if

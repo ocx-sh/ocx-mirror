@@ -1,0 +1,29 @@
+# javascript/action.yml: a JavaScript action on the node24 runtime with a committed dist/ (GHA-UNIT-10, 14).
+# Copy to the repository root as action.yml. Replace every EXAMPLE.
+# Node 20 is retired (as of 2026-12, GHA-F34): the only valid runs.using values are node24, composite and docker. Never write node20, node16 or node12.
+# Build dist/ with the bundler the project already uses, commit it, and fail CI on drift (GHA-UNIT-14):
+#   npm ci --ignore-scripts && npm run build && git diff --exit-code -- dist/
+# A project with no bundler copies package.json and src/index.js from this directory (esbuild and @actions/core, versions as of 2026-12-11 by npm view),
+# runs npm install once, and commits package-lock.json and dist/. dist-check.yaml in this directory is the CI job that rebuilds dist/.
+# Read inputs in code with core.getInput(name, { required: true }) for a mandatory input: required: true below is not enforced (GHA-UNIT-03).
+# Run the Gate of the github-actions-quality rule after editing: step 5 validates this file, step 6 greps for the retired runtimes and the retired output commands (GHA-GATE-10).
+name: EXAMPLE unit
+description: One sentence that says what the action does for the consumer.
+inputs:
+  version:
+    description: 'Version of the tool, as MAJOR.MINOR.PATCH. Default: 1.2.3.'
+    required: false
+    default: '1.2.3'
+  target:
+    description: 'Path the tool works on, relative to the workspace. Required: the code fails when it is empty.'
+    required: false
+    default: ''
+outputs:
+  result:
+    description: 'What the tool printed on stdout, one line.'
+runs:
+  using: node24
+  main: dist/index.js
+  # Cleanup after the job needs post: (JavaScript and Docker only). Save state in main with core.saveState and read it with core.getState:
+  # post: dist/cleanup.js
+  # post-if: always()

@@ -1,0 +1,12 @@
+name: attention benchmark
+on:
+  push:
+    tags:
+      - ciflow/op-benchmark/*
+permissions:
+  id-token: write
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo run

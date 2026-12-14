@@ -1,0 +1,14 @@
+name: audit release assets
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    environment:
+      name: audit
+      deployment: false
+    steps:
+      - run: echo read-only audit

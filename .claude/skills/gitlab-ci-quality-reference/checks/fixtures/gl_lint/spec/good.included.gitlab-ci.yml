@@ -1,0 +1,10 @@
+# An included file whose name ends in .gitlab-ci.yml: its caller passes inputs:, so a required input is valid.
+spec:
+  inputs:
+    environment:
+      type: string
+      description: "required, the including pipeline passes it"
+---
+deploy:
+  script:
+    - echo "$[[ inputs.environment ]]"

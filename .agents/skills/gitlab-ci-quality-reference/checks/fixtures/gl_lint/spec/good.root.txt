@@ -1,0 +1,10 @@
+spec:
+  inputs:
+    environment:
+      type: string
+      default: staging
+      description: "with a default"
+---
+deploy:
+  script:
+    - echo "$[[ inputs.environment ]]"

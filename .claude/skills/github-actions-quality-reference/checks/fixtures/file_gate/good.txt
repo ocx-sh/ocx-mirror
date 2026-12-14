@@ -1,0 +1,3 @@
+# a file that has the required line and also the excluded line
+uses: actions/checkout
+persist-credentials: false

@@ -1,0 +1,17 @@
+# dependabot.yaml: Dependabot version updates for GitHub Actions (GHA-PIN-07, GHA-PIN-08). Copy to .github/dependabot.yml.
+# Add one block per other ecosystem in the repository, each with its own cooldown. An ecosystem block without cooldown fails zizmor dependabot-cooldown.
+# Dependabot reads the workflows under .github/workflows from directory "/". A composite action elsewhere needs its folder in directories:.
+# cooldown: Dependabot applies a 3-day default since 2026-07-14 [GHA-F22]. State 7 days explicitly: the default is invisible in review.
+# Security updates bypass the cooldown, so the delay costs nothing on a fix.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"

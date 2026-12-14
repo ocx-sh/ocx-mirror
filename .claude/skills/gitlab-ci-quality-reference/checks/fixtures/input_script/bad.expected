@@ -1,0 +1,3 @@
+fixtures/input_script/bad.yml:9:     - echo "hello $[[ inputs.name ]]"
+fixtures/input_script/bad.yml:11:       npx dbot@$[[ inputs.npx_version ]] update
+fixtures/input_script/bad.yml:12:   after_script: echo bye $[[ inputs.name ]]

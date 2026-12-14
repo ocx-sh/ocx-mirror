@@ -1,0 +1,14 @@
+name: example-composite
+description: inputs named post and pre-if are not runs keys
+inputs:
+  post:
+    description: an input called post
+    required: false
+  pre-if:
+    description: an input called pre-if
+    required: false
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo work

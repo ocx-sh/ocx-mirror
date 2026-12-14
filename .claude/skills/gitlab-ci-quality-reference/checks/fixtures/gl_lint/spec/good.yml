@@ -1,0 +1,37 @@
+# The same header written to the rules.
+spec:
+  inputs:
+    flag:
+      type: boolean
+      default: false
+      description: "typed"
+    version_re:
+      type: string
+      regex: ^v[0-9]+$
+      default: v1
+      description: "anchored, no slashes"
+    stage_name:
+      type: string
+      options: [build, test]
+      default: build
+      description: "default inside options"
+    job_rules:
+      type: array
+      default: [{when: on_success}]
+      description: "rules with a real default"
+    block_rules:
+      type: array
+      default:
+        - when: manual
+      description: "block-list default"
+    optional:
+      description: "a component input may have no default"
+---
+"$[[ inputs.stage_name ]]-build":
+  rules: $[[ inputs.job_rules ]]
+  script:
+    - echo build
+"$[[ inputs.stage_name ]]-lint":
+  rules: $[[ inputs.block_rules ]]
+  script:
+    - echo lint

@@ -1,0 +1,19 @@
+name: example
+on: pull_request
+permissions: {}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - run: echo build
+  empty:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: echo empty
+  call:
+    permissions:
+      contents: read
+    uses: example-org/example-repo/.github/workflows/callee.yml@0000000000000000000000000000000000000000

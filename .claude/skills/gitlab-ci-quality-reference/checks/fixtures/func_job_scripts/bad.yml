@@ -1,0 +1,16 @@
+# Two jobs mix run: with job-level scripts. The server rejects both at pipeline creation.
+greet:
+  image: alpine:3.20
+  run:
+    - name: hello
+      func: registry.example.com/example-org/greet:1.2.3
+  script:
+    - echo done
+
+cleanup:
+  image: alpine:3.20
+  run:
+    - name: hello
+      func: registry.example.com/example-org/greet:1.2.3
+  after_script:
+    - echo cleanup

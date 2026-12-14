@@ -1,0 +1,35 @@
+# func.yml: one GitLab Function with typed inputs and outputs. Experiment feature, subject to breaking changes, Runner 18.9 or newer (as of 2026-12 [GL-F37]).
+# Write this file only after the owner consented to Functions (GL-FUNC-01). Copy to func.yml at the project root, or to <dir>/func.yml for several functions.
+# Exactly two YAML documents: the spec, then one exec: or run: definition (GL-FUNC-07). The spec accepts only the keys type, default and sensitive.
+# description, options, regex and hyphenated names are errors here. Document the inputs in a README instead.
+# Run the checks of the gitlab-ci-quality rule after editing: sh "$GL_CHECKS"/func_yml.sh and awk -f "$GL_CHECKS"/func_exec_inject.awk func.yml
+spec:
+  inputs:
+    name:
+      type: string
+    count:
+      type: number
+      default: 2
+    # sensitive: true does not mask the value in the job log on Runner 19.6.2. Pass a secret only from a masked CI/CD variable (GL-FUNC-14).
+  outputs:
+    summary:
+      type: string
+---
+exec:
+  # A ${{ }} never appears inside this -c script: expansion is textual and runs before the shell, so a value becomes shell source (GL-FUNC-05).
+  # Map each value to env: below and read it as "$NAME".
+  command:
+    - bash
+    - -c
+    - |
+      tmp=$(mktemp)
+      # A trap owns its resource. A later step never cleans up after a failed one (GL-FUNC-12).
+      trap 'rm -f "$tmp"' EXIT
+      printf '%s x%s' "$NAME" "$COUNT" > "$tmp"
+      # Write each output as one JSON line with jq, never with echo (GL-FUNC-11).
+      jq -nc --rawfile v "$tmp" '{name: "summary", value: $v}' >> "$OUT"
+env:
+  NAME: ${{ inputs.name }}
+  COUNT: ${{ inputs.count }}
+  OUT: ${{ output_file }}
+  # Read a CI/CD job variable through vars, never through env or $NAME inside a script: ${{ vars.CI_COMMIT_SHA }} (GL-FUNC-06).
