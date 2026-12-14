@@ -64,10 +64,10 @@ impl Announce {
         // The dry run needs somewhere to throw the rebuilt entry away. It goes
         // under the pipeline's own `.ocx-mirror` work dir rather than the shared
         // system temp dir: a predictable `/tmp/<fixed-name>` is a path any other
-        // local user can pre-create as a symlink, and `--out` writes through it.
+        // local user can pre-create as a symlink, and `--output` writes through it.
         // `tempfile` would solve that too but is a dev-dependency here, and this
         // needs no randomness once the directory is not shared. `ocx package
-        // announce --out` creates it.
+        // announce --output` creates it.
         let out = self
             .dry_run
             .then(|| std::path::PathBuf::from(".ocx-mirror").join(format!("announce-dry-run-{}", std::process::id())));
@@ -167,7 +167,7 @@ pub(crate) fn report_lines(
     };
 
     if dry_run {
-        // `--out` writes the whole file set on every run, `unchanged` included,
+        // `--output` writes the whole file set on every run, `unchanged` included,
         // so this count is the size of the curated set — never a delta. It is
         // bound to the `updated` arm, where a real run would in fact commit it.
         // Objects are keyed by manifest digest, so aliased tags (`1`, `1.2.3`,
@@ -264,7 +264,7 @@ mod tests {
         }
     }
 
-    /// A `--out` (dry-run) report: `ocx` writes the root plus one object per
+    /// A `--output` (dry-run) report: `ocx` writes the root plus one object per
     /// distinct curated tag, and never a pull request URL.
     fn out_report(status: &str, files: usize) -> AnnounceReport {
         AnnounceReport {
@@ -330,7 +330,7 @@ mod tests {
             "the way out is the part a merely-distinguishable message misses, got: {updated:?}"
         );
 
-        // `--out` writes every file whatever the status, so the count is the
+        // `--output` writes every file whatever the status, so the count is the
         // size of the curated set. Claiming a real run would commit it when it
         // would commit nothing is the same false-evidence class as the tag.
         let unchanged = report_lines(true, &out_report("unchanged", 16), &config(), TARGET);

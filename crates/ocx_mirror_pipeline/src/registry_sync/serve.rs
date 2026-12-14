@@ -438,7 +438,7 @@ fn prune_unlisted_roots(p_dir: &Path, listed: &BTreeSet<String>) -> Result<(), M
 }
 
 /// Mirror-signed mode: `ocx index sign <staging subtree> --registry <registry>
-/// --expires-in-days <n>` over the derived tree, secrets through the child's
+/// --expires-in <DURATION>` over the derived tree, secrets through the child's
 /// stdin or environment.
 ///
 /// Never signs after a refuted upstream: [`decide`](super::served_index::decide)
