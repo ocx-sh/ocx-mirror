@@ -369,3 +369,58 @@ fn pull_never_hands_the_ambient_signing_secrets_to_ocx() {
         Some("token=[] password=[]"),
     );
 }
+
+/// An executable shell script that prints `stdout` and exits 0.
+#[cfg(unix)]
+fn stub_ocx_printing(dir: &Path, stdout: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let report = dir.join("report.json");
+    std::fs::write(&report, stdout).expect("report");
+    let script = dir.join("stub-ocx");
+    std::fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", report.display())).expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    script
+}
+
+/// A version-2 `package pull` report with one item is read and the package's
+/// `content` directory is what lands at the destination.
+#[cfg(unix)]
+#[test]
+fn pull_copies_the_content_of_the_one_item_of_a_version_2_report() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("package-root");
+    std::fs::create_dir_all(root.join("content")).expect("content");
+    std::fs::write(root.join("content/tool"), b"payload").expect("file");
+    let report = format!(r#"{{"schema_version":2,"items":[{{"path":"{}"}}]}}"#, root.display());
+    let script = stub_ocx_printing(dir.path(), &report);
+    let destination = dir.path().join("out");
+
+    tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(pull_one(&script, &[], &destination))
+        .expect("a version-2 report is read");
+
+    assert_eq!(std::fs::read(destination.join("tool")).expect("copied"), b"payload");
+}
+
+/// A report of another version is refused, naming the upgrade, and nothing is copied.
+#[cfg(unix)]
+#[test]
+fn pull_refuses_a_report_of_another_version_naming_the_upgrade() {
+    let _env_lock = ocx_mirror_test_support::ocx_env_lock();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = stub_ocx_printing(dir.path(), r#"{"schema_version":99,"items":[{"path":"/nowhere"}]}"#);
+    let destination = dir.path().join("out");
+
+    let error = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(pull_one(&script, &[], &destination))
+        .expect_err("version 99 is not readable");
+
+    assert!(error.contains("unreadable pull report"), "{error}");
+    assert!(error.contains("schema_version 99"), "{error}");
+    assert!(error.contains("upgrade ocx-mirror"), "{error}");
+    assert!(!destination.exists(), "nothing is copied from a refused report");
+}
