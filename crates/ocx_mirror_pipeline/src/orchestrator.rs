@@ -418,6 +418,12 @@ pub async fn prepare_version(
     let mut bundles = Vec::with_capacity(tasks.len());
     for (i, result) in outcomes {
         let PreparedBundle { bundle_path, built, .. } = result.map_err(|e| {
+            // A value `ocx` itself refuses in `OCX_OFFLINE` or `OCX_FROZEN` is
+            // a configuration error (78), as it is for `ocx`, not a failed run.
+            let e = match e.downcast::<ocx_env::InvalidEnv>() {
+                Ok(invalid) => return MirrorError::BuildEnvironment(invalid.to_string()),
+                Err(e) => e,
+            };
             // A build's failure keeps its own exit code (78 for the build
             // environment, 65 for a refused crate), not the generic 1.
             match e.downcast::<MirrorError>() {

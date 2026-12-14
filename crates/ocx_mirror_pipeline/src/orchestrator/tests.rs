@@ -21,6 +21,8 @@ mod build;
 mod build_files;
 #[path = "tests/command_build.rs"]
 mod command_build;
+#[path = "tests/env_refusal.rs"]
+mod env_refusal;
 #[path = "tests/expected_pins.rs"]
 mod expected_pins;
 #[path = "tests/libc_lint.rs"]
