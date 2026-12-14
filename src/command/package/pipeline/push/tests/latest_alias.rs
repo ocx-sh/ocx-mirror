@@ -98,8 +98,9 @@ fn a_failed_latest_alias_does_not_red_the_version() {
         &script,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n  *:latest*) echo 'registry rejected the tag' >&2; exit 69 ;;\n  \
-             *) echo '{{\"cascade_tags_written\":[],\"status\":\"pushed\"}}' ;;\nesac\n",
-            log.display()
+             *) echo '{}' ;;\nesac\n",
+            log.display(),
+            ocx_mirror_test_support::push_report_json(&[])
         ),
     )
     .unwrap();

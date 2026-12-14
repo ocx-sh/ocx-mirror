@@ -13,8 +13,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::sign::ocx_child_env;
-use super::{failure_detail, forward_ocx_env};
+use super::{decode_report, failure_detail, forward_ocx_env};
 use ocx_mirror_spec::{AnnounceConfig, WriteTransport};
+
+/// The `package announce` report version this mirror reads.
+const ANNOUNCE_REPORT_VERSION: u32 = 2;
 
 /// The operator's own announce credential — rung 1 of `ocx`'s forge
 /// credential ladder, and the name the skip notice tells them to set.
@@ -221,7 +224,7 @@ pub async fn invoke_announce(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str(stdout.trim()).map_err(|e| {
+    decode_report(&stdout, "package announce", ANNOUNCE_REPORT_VERSION).map_err(|e| {
         // An unreadable report is a genuine unknown, not a success: the run
         // cannot tell whether the index moved. Recording it as `failed` fails
         // the push job, which is the honest outcome — the images are live and
