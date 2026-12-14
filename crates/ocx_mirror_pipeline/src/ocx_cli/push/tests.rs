@@ -241,3 +241,34 @@ fn an_unsigned_push_never_hands_the_ambient_signing_secrets_to_its_child() {
         "a child that signs nothing must not inherit the runner's signing secrets",
     );
 }
+
+/// The 0.7 push report names its fields `rolling_tags_written` and
+/// `layer_counts.*_count`; the mirror's own names for them stay as they are.
+#[test]
+fn a_version_three_push_report_maps_onto_the_mirror_names() {
+    let stdout = r#"{"schema_version":3,
+        "identifier":"ocx.sh/r/t:1","pinned_identifier":"ocx.sh/r/t:1@sha256:aa","digest":"sha256:aa",
+        "status":"pushed","rolling_tags_written":["1"],"keep_tags_written":[],
+        "layer_counts":{"mounted_count":1,"uploaded_count":2,"verified_count":3}}"#;
+
+    let report = parse_push_report(stdout).expect("a version 3 report reads");
+
+    assert_eq!(report.cascade_tags_written, vec!["1".to_string()]);
+    assert_eq!(report.status.as_deref(), Some("pushed"));
+    assert_eq!(report.manifest_digest.as_deref(), Some("sha256:aa"));
+    assert_eq!(
+        (report.layers.mounted, report.layers.uploaded, report.layers.verified),
+        (1, 2, 3)
+    );
+}
+
+#[test]
+fn a_push_report_of_another_version_is_refused() {
+    let error = parse_push_report(r#"{"schema_version":2,"cascade_tags_written":["1"]}"#)
+        .expect_err("version 2 is the 0.6 shape")
+        .to_string();
+    assert!(
+        error.contains("package push") && error.contains("upgrade ocx-mirror"),
+        "{error}"
+    );
+}

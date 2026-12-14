@@ -496,23 +496,22 @@ fn a_single_reference_narrows_into_a_platform_only_when_asked() {
 /// of a repository publishing single-platform packages.
 #[test]
 fn a_skipped_bare_manifest_row_parses_as_its_own_outcome() {
-    // ocx's real envelope, rows nested under `data` — a bare `{"tags":[…]}`
-    // fixture is what let the top-level `SweepReport` read as working while it
-    // silently deserialized zero rows on every sweep this pipeline ran.
-    let stdout = r#"{"schema_version":1,"command":"package sign","exit_code":0,"data":{"tags":[
-        {"tag":"3.8.0","status":"completed"},
+    // ocx's real report: a flat `items` array under the root's `schema_version`.
+    let stdout = r#"{"schema_version":3,"items":[
+        {"tag":"3.8.0","status":"succeeded"},
         {"tag":"latest","status":"skipped"},
         {"tag":"3.8","status":"covered"},
         {"tag":"3","status":"whatever-ocx-adds-next"}
-    ]}}"#;
+    ]}"#;
 
-    let envelope: SweepEnvelope = serde_json::from_str(stdout).expect("the sweep report parses");
-    let statuses: Vec<&SweptOutcome> = envelope.data.tags.iter().map(|row| &row.status).collect();
+    let report: SweepReport =
+        decode_report(stdout, "package sign", SWEEP_REPORT_VERSION).expect("the sweep report parses");
+    let statuses: Vec<&SweptOutcome> = report.items.iter().map(|row| &row.status).collect();
 
     assert_eq!(
         statuses,
         [
-            &SweptOutcome::Completed,
+            &SweptOutcome::Succeeded,
             &SweptOutcome::Skipped,
             // `covered` is a status ocx emits today (the cascade dedupe). Left
             // as `Unknown` it would be narrated nowhere: `report_sweep` walks
@@ -759,7 +758,7 @@ fn the_sign_child_receives_the_token_in_its_environment_only() {
     let script = stub_ocx(
         dir.path(),
         &format!(
-            "printf '{{\"tags\":[]}}'\nprintf 'env=[%s] argv=[%s]' \"$OCX_IDENTITY_TOKEN\" \"$*\" > '{}'",
+            "printf '{{\"schema_version\":3,\"items\":[]}}'\nprintf 'env=[%s] argv=[%s]' \"$OCX_IDENTITY_TOKEN\" \"$*\" > '{}'",
             observed.display(),
         ),
     );

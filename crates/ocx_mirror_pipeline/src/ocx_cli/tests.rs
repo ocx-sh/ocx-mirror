@@ -94,3 +94,56 @@ fn an_error_document_without_detail_names_the_kind() {
     assert_eq!(failure_detail("", doc), "[not_found]");
     assert_eq!(failure_detail("gone", doc), "gone [not_found]");
 }
+
+/// Every report reader goes through [`decode_report`], so a version the mirror
+/// has never read is refused by name instead of being half-parsed into
+/// defaults.
+#[test]
+fn decode_report_refuses_an_unknown_schema_version() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Anything {}
+
+    let error = decode_report::<Anything>(r#"{"schema_version":99}"#, "package push", 3)
+        .expect_err("version 99 is not readable")
+        .to_string();
+
+    assert!(error.contains("package push"), "{error}");
+    assert!(error.contains("99"), "{error}");
+    assert!(error.contains("[3]"), "{error}");
+    assert!(error.contains("upgrade ocx-mirror"), "{error}");
+}
+
+#[test]
+fn decode_report_refuses_a_document_without_a_schema_version() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Anything {}
+
+    let error = decode_report::<Anything>("{}", "package inspect", 2)
+        .expect_err("an unversioned document is an older ocx")
+        .to_string();
+
+    assert!(error.contains("no schema_version"), "{error}");
+    assert!(error.contains("upgrade ocx-mirror"), "{error}");
+}
+
+#[test]
+fn decode_report_reads_the_expected_version_and_names_a_shape_mismatch() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Row {
+        name: String,
+    }
+
+    let row: Row = decode_report(r#"{"schema_version":2,"name":"x"}"#, "package pull", 2).expect("version 2 reads");
+    assert_eq!(row.name, "x");
+
+    let error = decode_report::<Row>(r#"{"schema_version":2}"#, "package pull", 2)
+        .expect_err("a missing key is a shape error")
+        .to_string();
+    assert!(error.contains("package pull"), "{error}");
+    assert!(error.contains("name"), "{error}");
+
+    let error = decode_report::<Row>("not json", "package pull", 2)
+        .expect_err("not JSON")
+        .to_string();
+    assert!(error.contains("package pull"), "{error}");
+}

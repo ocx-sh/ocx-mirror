@@ -191,7 +191,14 @@ def _write_ocx_pull_stub(tmp_path: Path, interpreter_package: str, inspect_with:
     (bin_dir / "python3").write_text("")
 
     stub = tmp_path / "ocx-pull-stub.sh"
-    payload = json.dumps({"schema_version": 1, "paths": {interpreter_package: str(interpreter_root)}})
+    digest = "sha256:" + "a" * 64
+    row = {
+        "identifier": interpreter_package,
+        "pinned_identifier": f"{interpreter_package}@{digest}",
+        "digest": digest,
+        "path": str(interpreter_root),
+    }
+    payload = json.dumps({"schema_version": 2, "items": [row]})
     delegate = f'case " $* " in *" inspect "*) exec "{inspect_with}" "$@";; esac\n' if inspect_with else ""
     _write_executable(stub, f"#!/bin/sh\n{delegate}echo '{payload}'\n")
     return stub

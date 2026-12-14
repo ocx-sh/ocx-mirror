@@ -34,7 +34,7 @@ use crate::target_registry;
 use ocx_mirror_report::run_summary::LayerReuse;
 use ocx_mirror_spec::{MirrorSpec, SbomConfig};
 
-/// Parsed JSON output from `ocx package push --cascade --format json`.
+/// What the env push leg keeps of `ocx package push --cascade --format json`.
 ///
 /// Same shape as `command::package::pipeline::push::PushReport` — re-declared
 /// here rather than shared because the archive push path's struct is private
@@ -47,21 +47,15 @@ use ocx_mirror_spec::{MirrorSpec, SbomConfig};
 /// consumer of this struct's tag list is the announce union, which curates
 /// human-meaningful version tags into the index — a canonical tag belongs in
 /// neither the index entry nor a Discord release line.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 pub struct EnvPushReport {
     /// SHA-256 manifest digest of the pushed image. Captured for parity with
     /// the archive `PushReport` but not surfaced in run-summary.json.
-    #[serde(default)]
     #[allow(dead_code)]
     pub manifest_digest: Option<String>,
-    #[serde(default)]
     pub cascade_tags_written: Vec<String>,
-    #[serde(default)]
     pub status: Option<String>,
-    /// Layer-push outcome counts (mounted/uploaded/verified). `#[serde(default)]`
-    /// because an `ocx` binary built before the layer-mount bump omits the
-    /// field entirely — this must not fail the parse.
-    #[serde(default)]
+    /// Layer-push outcome counts (mounted/uploaded/verified).
     pub layers: LayerReuse,
 }
 
@@ -814,37 +808,6 @@ mod tests {
 
         let manifests = enumerate_env_manifests(temp.path()).await.expect("empty ok");
         assert!(manifests.is_empty());
-    }
-
-    // ── EnvPushReport.layers — #[serde(default)] backward compat ──────────
-
-    #[test]
-    fn env_push_report_parses_layers_field_when_present() {
-        let json = r#"{
-            "manifest_digest": "sha256:aaa",
-            "cascade_tags_written": ["1.0.0"],
-            "status": "pushed",
-            "layers": { "mounted": 2, "uploaded": 1, "verified": 3 }
-        }"#;
-        let report: EnvPushReport = serde_json::from_str(json).expect("parses");
-        assert_eq!(report.layers.mounted, 2);
-        assert_eq!(report.layers.uploaded, 1);
-        assert_eq!(report.layers.verified, 3);
-    }
-
-    #[test]
-    fn env_push_report_defaults_layers_when_absent() {
-        // An `ocx` binary built before the layer-mount bump omits `layers`
-        // entirely — the report must still parse, with all counts zero.
-        let json = r#"{
-            "manifest_digest": "sha256:aaa",
-            "cascade_tags_written": ["1.0.0"],
-            "status": "pushed"
-        }"#;
-        let report: EnvPushReport = serde_json::from_str(json).expect("parses without layers");
-        assert_eq!(report.layers.mounted, 0);
-        assert_eq!(report.layers.uploaded, 0);
-        assert_eq!(report.layers.verified, 0);
     }
 
     #[tokio::test]

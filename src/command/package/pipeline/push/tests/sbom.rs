@@ -34,9 +34,10 @@ fn fake_ocx(dir: &Path, log: &Path, capture: &Path) -> PathBuf {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--sbom\" ]; then cp \"$a\" '{capture}'; fi\n  prev=\"$a\"\ndone\necho '{{\"cascade_tags_written\":[],\"status\":\"pushed\"}}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--sbom\" ]; then cp \"$a\" '{capture}'; fi\n  prev=\"$a\"\ndone\necho '{report}'\n",
             log = log.display(),
             capture = capture.display(),
+            report = ocx_mirror_test_support::push_report_json(&[]),
         ),
     )
     .unwrap();

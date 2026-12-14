@@ -212,10 +212,9 @@ async fn a_rejected_republish_reports_the_exit_code_and_the_stderr() {
 
 /// The success half of the same contract, which routing through `push_once`
 /// changed and nothing covered: exit 0 used to be unconditional success,
-/// and is now success only when stdout parses as a `PushReport`. `{}` is the
-/// minimum that does — every field defaults — so this pins that a report
-/// carrying no fields is still a republished manifest, and that the
-/// stricter contract did not turn an ordinary patch run red.
+/// and is now success only when stdout is a readable version-3 push report.
+/// This pins that an ordinary push report is still a republished manifest, and
+/// that the stricter contract did not turn an ordinary patch run red.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_republish_that_exits_zero_with_a_parseable_report_succeeds() {
@@ -223,7 +222,11 @@ async fn a_republish_that_exits_zero_with_a_parseable_report_succeeds() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let script = dir.path().join("fake-ocx");
-    std::fs::write(&script, "#!/bin/sh\necho '{}'\n").expect("script writes");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho '{}'\n", ocx_mirror_test_support::push_report_json(&[])),
+    )
+    .expect("script writes");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     republish(

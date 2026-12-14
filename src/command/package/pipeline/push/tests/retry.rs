@@ -402,13 +402,14 @@ fn a_run_killed_during_the_announce_does_not_read_as_a_mirror_that_never_opted_i
 case "$*" in
   *"package announce"*)
     grep -A1 '"announce": {{' '{summary}' | grep -o '"status": "[a-z_]*"' >> '{observed}'
-    echo '{{"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
+    echo '{{"schema_version":2,"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
     ;;
-  *) echo '{{"cascade_tags_written":[],"status":"pushed"}}' ;;
+  *) echo '{push_report}' ;;
 esac
 "#,
             summary = summary_path.display(),
             observed = observed.display(),
+            push_report = ocx_mirror_test_support::push_report_json(&[]),
         ),
     )
     .unwrap();

@@ -405,9 +405,8 @@ fn layout_refusal(
 ///
 /// [`push_once`]'s JSON contract *is* shared, and it is stricter than what this
 /// used to accept: the argv carries `--format json`, and an exit 0 whose stdout
-/// does not parse as a `PushReport` fails the patch rather than counting as a
-/// republished manifest. Every `PushReport` field defaults, so `{}` satisfies
-/// it; silence does not.
+/// is not a readable version-3 push report fails the patch rather than
+/// counting as a republished manifest; silence does not satisfy it.
 #[expect(
     clippy::too_many_arguments,
     reason = "one republished manifest's full identity, plus the binary and the signing block the caller resolved once for the run"

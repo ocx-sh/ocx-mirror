@@ -28,7 +28,7 @@ use ocx_util::string_ext::StringExt as _;
 use ocx_python::Pylock;
 
 use crate::ocx_cli::sign::ocx_child_env;
-use crate::ocx_cli::{forward_ocx_env, resolve_ocx_binary};
+use crate::ocx_cli::{decode_report, forward_ocx_env, resolve_ocx_binary};
 use ocx_mirror_spec::LockOptions;
 
 /// Hang backstop for the one-per-run `ocx package pull` that materializes a
@@ -36,23 +36,31 @@ use ocx_mirror_spec::LockOptions;
 /// package; a healthy pull finishes in seconds.
 const INTERPRETER_PULL_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The part of `ocx --format json package pull` this reads: each requested
-/// identifier mapped to its package root. The machine-interface contract wraps
-/// the map in `{schema_version, paths}`; releases before it print the bare map.
+/// The `package pull` report version this mirror reads.
+const PULL_REPORT_VERSION: u32 = 2;
+
+/// The part of `ocx --format json package pull` this reads: one row per
+/// requested package, in request order, each with its package root.
 #[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum PullReport {
-    Wrapped {
-        paths: std::collections::HashMap<String, PathBuf>,
-    },
-    Bare(std::collections::HashMap<String, PathBuf>),
+struct PullReport {
+    items: Vec<PullRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct PullRow {
+    identifier: String,
+    pinned_identifier: String,
+    path: PathBuf,
 }
 
 impl PullReport {
-    fn into_paths(self) -> std::collections::HashMap<String, PathBuf> {
-        match self {
-            Self::Wrapped { paths } | Self::Bare(paths) => paths,
-        }
+    /// The package root of the row that answers `requested`, whether it was
+    /// asked for by tag (`identifier`) or by digest (`pinned_identifier`).
+    fn root_of(self, requested: &str) -> Option<PathBuf> {
+        self.items
+            .into_iter()
+            .find(|row| row.identifier == requested || row.pinned_identifier == requested)
+            .map(|row| row.path)
     }
 }
 
@@ -92,17 +100,15 @@ pub async fn materialize_interpreter(interpreter_package: &str) -> Result<PathBu
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let report: PullReport = serde_json::from_str(stdout.trim()).map_err(|e| {
+    let report: PullReport = decode_report(&stdout, "package pull", PULL_REPORT_VERSION).map_err(|e| {
         format!(
             "failed to parse ocx package pull JSON output: {e}\nstdout: {}",
             stdout.trim()
         )
     })?;
     let root = report
-        .into_paths()
-        .get(interpreter_package)
-        .ok_or_else(|| format!("ocx package pull output missing entry for '{interpreter_package}'"))?
-        .clone();
+        .root_of(interpreter_package)
+        .ok_or_else(|| format!("ocx package pull output missing entry for '{interpreter_package}'"))?;
 
     let content_dir = root.join("content");
     tokio::task::spawn_blocking(move || find_python3(&content_dir))
@@ -525,6 +531,20 @@ mod tests {
 
     // ── materialize_interpreter ──────────────────────────────────────────
 
+    /// A version-2 `package pull` report with one row.
+    fn pull_report(identifier: &str, path: &Path) -> String {
+        serde_json::json!({
+            "schema_version": 2,
+            "items": [{
+                "identifier": identifier,
+                "pinned_identifier": format!("{identifier}@sha256:{}", "a".repeat(64)),
+                "digest": format!("sha256:{}", "a".repeat(64)),
+                "path": path,
+            }],
+        })
+        .to_string()
+    }
+
     #[tokio::test]
     async fn materialize_interpreter_resolves_pulled_python3() {
         let _guard = env_lock().await;
@@ -538,8 +558,8 @@ mod tests {
         write_executable_script(
             &stub,
             &format!(
-                "#!/bin/sh\necho '{{\"schema_version\": 1, \"paths\": {{\"ocx.sh/python/cpython:3.13.1\": \"{}\"}}}}'\n",
-                interpreter_root.path().display()
+                "#!/bin/sh\necho '{}'\n",
+                pull_report("ocx.sh/python/cpython:3.13.1", interpreter_root.path())
             ),
         );
 
@@ -556,21 +576,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn materialize_interpreter_reads_the_bare_map_older_releases_print() {
+    async fn materialize_interpreter_refuses_the_report_an_older_release_prints() {
         let _guard = env_lock().await;
-        let interpreter_root = tempfile::tempdir().unwrap();
-        let bin = interpreter_root.path().join("content/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("python3"), "").unwrap();
-
         let scripts_dir = tempfile::tempdir().unwrap();
         let stub = scripts_dir.path().join("ocx");
         write_executable_script(
             &stub,
-            &format!(
-                "#!/bin/sh\necho '{{\"ocx.sh/python/cpython:3.13.1\": \"{}\"}}'\n",
-                interpreter_root.path().display()
-            ),
+            "#!/bin/sh\necho '{\"schema_version\": 1, \"paths\": {\"ocx.sh/python/cpython:3.13.1\": \"/tmp/x\"}}'\n",
         );
 
         // SAFETY: test-only env var, serialized by `env_lock()`.
@@ -582,7 +594,11 @@ mod tests {
             std::env::remove_var("OCX_BINARY_PIN");
         }
 
-        assert_eq!(result.unwrap(), bin.join("python3"));
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("schema_version 1") && err.contains("upgrade ocx-mirror"),
+            "got: {err}"
+        );
     }
 
     #[tokio::test]
@@ -612,7 +628,10 @@ mod tests {
         let stub = scripts_dir.path().join("ocx");
         write_executable_script(
             &stub,
-            "#!/bin/sh\necho '{\"schema_version\": 1, \"paths\": {\"some-other-package\": \"/tmp/x\"}}'\n",
+            &format!(
+                "#!/bin/sh\necho '{}'\n",
+                pull_report("some-other-package", Path::new("/tmp/x"))
+            ),
         );
 
         // SAFETY: test-only env var, serialized by `env_lock()`.
@@ -639,8 +658,8 @@ mod tests {
         write_executable_script(
             &stub,
             &format!(
-                "#!/bin/sh\necho '{{\"schema_version\": 1, \"paths\": {{\"ocx.sh/python/cpython:3.13.1\": \"{}\"}}}}'\n",
-                interpreter_root.path().display()
+                "#!/bin/sh\necho '{}'\n",
+                pull_report("ocx.sh/python/cpython:3.13.1", interpreter_root.path())
             ),
         );
 
