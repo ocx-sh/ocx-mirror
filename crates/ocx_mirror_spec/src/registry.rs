@@ -160,7 +160,7 @@ pub struct RegistrySpec {
     #[serde(default)]
     pub index_sign: Option<SignConfig>,
 
-    /// Lifetime passed to `ocx index sign --expires-in-days`, `1..=366`.
+    /// Lifetime passed to `ocx index sign --expires-in <DURATION>`, `1..=366`.
     /// Read it through [`Self::index_expires_in_days`]; the field stays an
     /// `Option` so a value given without `index_sign` is detectable.
     #[serde(default)]
