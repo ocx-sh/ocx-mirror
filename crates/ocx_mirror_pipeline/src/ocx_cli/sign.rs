@@ -655,12 +655,22 @@ async fn run_sign(
 
 /// Log what a sweep did, treating a `skipped` row as the ordinary outcome it is.
 ///
-/// Unparseable stdout is not an error: the child exited 0, so the indexes are
-/// signed, and this is only the narration. That is the opposite of `push`,
-/// whose report carries the cascade tags the run then acts on.
+/// A report that cannot be read is not an error: the child exited 0, so the
+/// indexes are signed, and this is only the narration. It is logged as a
+/// warning with the reader's message, so a version this mirror does not read
+/// is not silent. That is the opposite of `push`, whose report carries the
+/// cascade tags the run then acts on.
 fn report_sweep(stdout: &str, reference: &str) {
-    let Ok(report) = decode_report::<SweepReport>(stdout, "package sign", SWEEP_REPORT_VERSION) else {
-        return;
+    for (level, line) in sweep_narration(stdout, reference) {
+        log::log!(level, "{line}");
+    }
+}
+
+/// The lines [`report_sweep`] logs, with their levels.
+fn sweep_narration(stdout: &str, reference: &str) -> Vec<(log::Level, String)> {
+    let report = match decode_report::<SweepReport>(stdout, "package sign", SWEEP_REPORT_VERSION) {
+        Ok(report) => report,
+        Err(error) => return vec![(log::Level::Warn, format!("[sign] {reference}: {error}"))],
     };
     let rows = |wanted: SweptOutcome| -> Vec<&str> {
         report
@@ -670,25 +680,33 @@ fn report_sweep(stdout: &str, reference: &str) {
             .map(|row| row.tag.as_str())
             .collect()
     };
+    let mut lines = Vec::new();
     let skipped = rows(SweptOutcome::Skipped);
     if !skipped.is_empty() {
-        log::info!(
-            "[sign] {reference}: {} bare-manifest tag(s) already signed by their push: {}",
-            skipped.len(),
-            skipped.join(", "),
-        );
+        lines.push((
+            log::Level::Info,
+            format!(
+                "[sign] {reference}: {} bare-manifest tag(s) already signed by their push: {}",
+                skipped.len(),
+                skipped.join(", "),
+            ),
+        ));
     }
     // Narrated beside the skipped line for the same reason: an operator
     // counting referrers against a cascade release sees fewer than there are
     // tags, and this is the row that says why.
     let covered = rows(SweptOutcome::Covered);
     if !covered.is_empty() {
-        log::info!(
-            "[sign] {reference}: {} tag(s) share an index another tag in this sweep signed: {}",
-            covered.len(),
-            covered.join(", "),
-        );
+        lines.push((
+            log::Level::Info,
+            format!(
+                "[sign] {reference}: {} tag(s) share an index another tag in this sweep signed: {}",
+                covered.len(),
+                covered.join(", "),
+            ),
+        ));
     }
+    lines
 }
 
 #[cfg(test)]

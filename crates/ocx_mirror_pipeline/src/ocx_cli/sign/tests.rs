@@ -527,6 +527,23 @@ fn a_skipped_bare_manifest_row_parses_as_its_own_outcome() {
     report_sweep("not json at all", "ghcr.io/ocx-sh/shfmt");
 }
 
+/// A sweep report of a version this mirror does not read is narrated as a
+/// warning carrying the reader's message; the run result stays the child's
+/// exit code, so nothing here can fail it.
+#[test]
+fn a_sweep_report_of_an_unknown_version_is_a_warning_with_the_readers_message() {
+    let lines = sweep_narration(r#"{"schema_version":99,"items":[]}"#, "ghcr.io/ocx-sh/shfmt");
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (level, line) = &lines[0];
+    assert_eq!(*level, log::Level::Warn);
+    assert!(line.contains("ghcr.io/ocx-sh/shfmt"), "{line}");
+    assert!(line.contains("schema_version 99"), "{line}");
+    assert!(line.contains("upgrade ocx-mirror"), "{line}");
+    // Logging it must not panic or fail.
+    report_sweep(r#"{"schema_version":99,"items":[]}"#, "ghcr.io/ocx-sh/shfmt");
+}
+
 /// The closing sweep is a no-op for a mirror that does not sign.
 ///
 /// The guard `pipeline patch` leans on: it calls [`sweep_index_tags`]
