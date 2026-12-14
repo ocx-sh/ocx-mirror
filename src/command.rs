@@ -37,6 +37,19 @@ pub enum Command {
     Version(version::Version),
 }
 
+/// The root command of a parser `P` whose flattened `ocx_console::Format` is root-only.
+///
+/// ocx declares `--format` and `--json` clap-global; the mirror's own commands
+/// carry a `--format` of another type under the same clap id, so a global
+/// propagates into them and the parsed value fails to downcast. Switching the
+/// two back to root-only keeps the command line as it was before ocx made them
+/// global. `main` and the tests build the root through this function.
+pub fn root_command<P: clap::CommandFactory>() -> clap::Command {
+    P::command()
+        .mut_arg("format", |arg| arg.global(false))
+        .mut_arg("json", |arg| arg.global(false))
+}
+
 impl Command {
     /// Folds the root `--format` / `--json` into the chosen command.
     ///

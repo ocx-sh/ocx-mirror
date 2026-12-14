@@ -60,7 +60,7 @@ use ocx_mirror_spec::{annotations, filter, normalizer, version_platform_map};
 #[cfg(test)]
 use ocx_mirror_test_support as test_support;
 
-pub use command::Command;
+pub use command::{Command, root_command};
 pub use ocx_mirror_error as error;
 pub use ocx_mirror_http::install_extra_roots;
 pub use ocx_mirror_spec as spec;

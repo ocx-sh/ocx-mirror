@@ -3,12 +3,12 @@
 
 use std::process::ExitCode;
 
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::{FromArgMatches, Parser};
 use ocx_console::progress::ProgressManager;
 use ocx_console::{ColorMode, DataInterface, Printer, ProgressMode, clap_styles};
 
-use ocx_mirror::Command;
 use ocx_mirror::error::tls_exit_code;
+use ocx_mirror::{Command, root_command};
 
 mod tracing_init;
 
@@ -47,7 +47,10 @@ async fn main() -> ExitCode {
     color_config.apply();
 
     let styles = clap_styles(color_config.stdout);
-    let matches = Cli::command().color(color_mode.into()).styles(styles).get_matches();
+    let matches = root_command::<Cli>()
+        .color(color_mode.into())
+        .styles(styles)
+        .get_matches();
     let mut cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(e) => e.exit(),

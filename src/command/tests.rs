@@ -3,7 +3,7 @@
 
 //! The root `--format` / `--json` folded into each command's own format.
 
-use clap::Parser;
+use clap::{FromArgMatches, Parser};
 
 use super::*;
 use crate::pipeline::options::OutputFormat::{Json, Plain};
@@ -20,9 +20,15 @@ struct Root {
 fn parse(args: &[&str]) -> Command {
     let mut argv = vec!["ocx-mirror"];
     argv.extend_from_slice(args);
-    let Root { format, mut command } = Root::try_parse_from(argv).expect("parse");
+    let Root { format, mut command } = try_parse(argv).expect("parse");
     command.apply_format(format.requested());
     command
+}
+
+/// Parses through the builder `main` uses.
+fn try_parse(argv: Vec<&str>) -> Result<Root, clap::Error> {
+    let matches = root_command::<Root>().try_get_matches_from(argv)?;
+    Root::from_arg_matches(&matches)
 }
 
 fn sync_format(command: Command) -> OutputFormat {
@@ -131,6 +137,62 @@ fn root_json_reaches_registry_dist_sign_and_version() {
 /// Output format is a root option, as in ocx — `version` has no flag of its own.
 #[test]
 fn version_takes_no_format_flag() {
-    assert!(Root::try_parse_from(["ocx-mirror", "version", "--json"]).is_err());
-    assert!(Root::try_parse_from(["ocx-mirror", "version", "--format", "json"]).is_err());
+    assert!(try_parse(vec!["ocx-mirror", "version", "--json"]).is_err());
+    assert!(try_parse(vec!["ocx-mirror", "version", "--format", "json"]).is_err());
+}
+
+/// Every command with a `--format` of its own parses it, bare and beside the
+/// root flag, and the parsed value reaches the command.
+#[test]
+fn every_command_with_its_own_format_reads_it() {
+    let own: [&[&str]; 7] = [
+        &["package", "sync", "m.yml"],
+        &["package", "check", "m.yml"],
+        &["package", "pipeline", "plan"],
+        &["package", "pipeline", "sign"],
+        &["registry", "sync"],
+        &["dist", "sync"],
+        &["package", "pipeline", "generate", "ci"],
+    ];
+    for base in own {
+        let with = |root: &[&str], own_flag: &[&str]| {
+            let mut args = root.to_vec();
+            args.extend_from_slice(base);
+            args.extend_from_slice(own_flag);
+            command_format(parse(&args))
+        };
+        assert_ne!(with(&[], &[]), Some(Json), "{base:?} bare");
+        assert_eq!(with(&[], &["--format", "json"]), Some(Json), "{base:?} own json");
+        assert_eq!(with(&[], &["--format", "plain"]), Some(Plain), "{base:?} own plain");
+        // `generate ci` parses its flag but reads no root flag (see `PipelineCommand::apply_format`).
+        if base.contains(&"generate") {
+            continue;
+        }
+        assert_eq!(with(&["--format", "json"], &[]), Some(Json), "{base:?} root json");
+        assert_eq!(
+            with(&["--json"], &["--format", "plain"]),
+            Some(Json),
+            "{base:?} root json wins"
+        );
+    }
+}
+
+/// The parsed per-command format of the command, `None` where it keeps no default.
+fn command_format(command: Command) -> Option<OutputFormat> {
+    match command {
+        Command::Package(package::PackageCommand::Sync(cmd)) => Some(cmd.options.format),
+        Command::Package(package::PackageCommand::Check(cmd)) => Some(cmd.options.format),
+        Command::Package(package::PackageCommand::Pipeline(package::pipeline::PipelineCommand::Plan(cmd))) => {
+            cmd.format
+        }
+        Command::Package(package::PackageCommand::Pipeline(package::pipeline::PipelineCommand::Sign(cmd))) => {
+            Some(cmd.format)
+        }
+        Command::Package(package::PackageCommand::Pipeline(package::pipeline::PipelineCommand::Generate(
+            package::pipeline::generate::GenerateCommand::Ci(cmd),
+        ))) => cmd.format,
+        Command::Registry(registry::RegistryCommand::Sync(cmd)) => Some(cmd.options.format),
+        Command::Dist(dist::DistCommand::Sync(cmd)) => Some(cmd.options.format),
+        _ => panic!("a command without its own --format"),
+    }
 }
