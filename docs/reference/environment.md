@@ -152,9 +152,9 @@ A local `package sync` runs the command in-process with the same filter. The fil
 
 `ocx-mirror` spawns the `ocx` binary for bundling (`ocx package create`), publishing (`ocx package push --cascade`) and catalog metadata (`ocx package description push`). The child binary is resolved in **two** rungs (`ocx_mirror_pipeline::ocx_cli`, `resolve_ocx_binary`): `OCX_BINARY_PIN` if it is set and non-empty — `ocx` sets it itself when the mirror runs under `ocx exec` — otherwise `ocx` on `PATH`. There is deliberately no co-located lookup, so in a generated workflow, where the mirror is invoked directly rather than through `ocx exec`, the child `ocx` is whichever one the project toolchain put on `PATH`.
 
-Whichever of those three wins must be **ocx 0.5.5 or newer**: an older binary rejects the metadata sidecar `pipeline prepare` writes and fails every push with exit 65. See [Push retry][spec-push-retry] for the full contract.
+Whichever of those wins must be **ocx 0.7.0 or newer**: the mirror refuses a `--format json` report of any other `schema_version` than the 0.7 reports carry, and an older binary rejects the metadata sidecar `pipeline prepare` writes and fails every push with exit 65. See [Push retry][spec-push-retry] for the full contract.
 
-Four legs raise that. Since the 0.6 CLI rename three of them — `describe` to **0.6.0**, `announce` to **0.6.1**, `cascade` to **0.6.2** — are rejected by an older binary with exit 64; `prepare` needs **0.6.3** for a dependency named by tag alone:
+Four legs have a floor of their own, all below 0.7.0. Since the 0.6 CLI rename three of them — `describe` to **0.6.0**, `announce` to **0.6.1**, `cascade` to **0.6.2** — are rejected by an older binary with exit 64; `prepare` needs **0.6.3** for a dependency named by tag alone:
 
 | Leg | Spawns | Floor | Why an older binary refuses it |
 |---|---|---|---|
@@ -163,7 +163,7 @@ Four legs raise that. Since the 0.6 CLI rename three of them — `describe` to *
 | `pipeline cascade` | `ocx package cascade repair --tags-file` (then its closing announce) | 0.6.2 | `--tags-file` replaced `--announce-tags` with no deprecation window |
 | `pipeline prepare`, `package sync` | `ocx package create --platform --metadata` | 0.6.3 | create pins a dependency the spec names by tag alone to each platform's manifest digest; resolving and then pushing an `ocx.sh/…` pin routed through the index needs [ocx-sh/ocx#504](https://github.com/ocx-sh/ocx/issues/504)'s fix |
 
-Every prepare now runs through `ocx package create`, so 0.6.3 is the effective floor for every mirror repository — including a plan/prepare/push-only run.
+Every prepare runs through `ocx package create`, and every report the mirror reads is versioned, so 0.7.0 is the effective floor for every mirror repository — including a plan/prepare/push-only run.
 
 That create runs as `ocx --remote package create`: a dependency named by tag alone is pinned to what the tag points at in the registry *now*, never to a tag pointer the local index cached on an earlier run. `OCX_OFFLINE` or `OCX_FROZEN` set truthy drops `--remote`, and the child resolves against the local index as those variables ask — `ocx` refuses `--frozen` together with `--remote`.
 

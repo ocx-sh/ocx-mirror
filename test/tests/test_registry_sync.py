@@ -2834,7 +2834,7 @@ def test_a_real_ocx_installs_from_the_mirrored_tree(
     logical = f"{CONSUMER_AS}/{package}:1.0.0"
 
     resolved = consumer.json("package", "inspect", logical)
-    assert resolved["packages"][0]["pinned_digest"], resolved
+    assert resolved["packages"][0]["digest"], resolved
 
     installed = consumer.run("package", "install", logical, check=False)
     assert installed.returncode == 0, f"a real ocx must install from the mirrored tree\n{installed.stderr}"
