@@ -6,6 +6,7 @@ One line per skipped test id (`<classname>.<name>`) and its reason; `scripts/acc
 - tests.test_mirror_pylock.test_pylock_pipeline_pushes_env_to_registry: e2e needs a real cpython on the registry — validated in W3 against dev.ocx.sh
 - tests.test_mirror_pypi.test_plan_discovers_versions_from_real_pypi: requires OCX_TESTS_ONLINE=1 and network access
 - tests.test_ocx_spawn_sites.test_pipeline_announce_curates_the_registry_tags_into_the_index: the toolchain ocx is not an ocx `__testing` build, so it ignores the fake-forge seam
+- tests.test_ocx_spawn_sites.test_pipeline_announce_dry_run_reports_the_curated_set_and_pushes_nothing: the toolchain ocx is not an ocx `__testing` build, so it ignores the fake-forge seam
 - tests.test_registry_sync.test_a_package_carrying_a_referrer_is_copied_and_listed_in_the_fallback_index: no docker: OCX_TEST_NO_DOCKER=1, legacy_registry (the compose 'legacy_registry') is not started
 - tests.test_registry_sync.test_one_referrer_reached_through_two_tags_is_copied_once: no docker: OCX_TEST_NO_DOCKER=1, legacy_registry (the compose 'legacy_registry') is not started
 - tests.test_registry_sync_harness.test_legacy_registry_does_not_answer_the_referrers_api: no docker: OCX_TEST_NO_DOCKER=1, legacy_registry (the compose 'legacy_registry') is not started
