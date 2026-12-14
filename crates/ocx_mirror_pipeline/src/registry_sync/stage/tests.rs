@@ -718,6 +718,23 @@ async fn a_catalog_without_a_usable_expiry_is_due_and_an_unreadable_tree_is_an_e
     assert!(renewal_due(directory.path(), "up", now, 30).await.expect("no expires"));
     fs::write(c.join("index.json"), br#"{"format_version":1,"expires_at":"soon"}"#).expect("bad expiry");
     assert!(renewal_due(directory.path(), "up", now, 30).await.expect("malformed"));
+    // A catalog written by an older mirror carries the expiry under `expires`, a
+    // key the reader no longer takes: it is renewed at once, never trusted.
+    fs::write(
+        c.join("index.json"),
+        br#"{"format_version":1,"packages":{},"expires":"2999-01-01T00:00:00Z"}"#,
+    )
+    .expect("old expiry key");
+    assert!(renewal_due(directory.path(), "up", now, 30).await.expect("old key"));
+    fs::write(
+        c.join("index.json"),
+        br#"{"format_version":1,"packages":{},"expires_at":"2999-01-01T00:00:00Z"}"#,
+    )
+    .expect("current expiry key");
+    assert!(
+        !renewal_due(directory.path(), "up", now, 30).await.expect("current key"),
+        "the same far-future expiry under the current key is not due, so the old-key case above is a rejection of the key"
+    );
 
     let blocked = tempfile::tempdir().expect("tempdir");
     fs::write(blocked.path().join("up"), b"file").expect("file");

@@ -119,16 +119,10 @@ def _write_spec_yaml(
 
 
 def _indexed_tags(ocx: OcxRunner, repository: str) -> list[str]:
-    """The tags `ocx index list` reports for `repository`.
-
-    Reads both report shapes: the `{schema_version, items}` array of the
-    machine-interface contract, and the bare `{repository: [tags]}` map of
-    the releases before it.
-    """
+    """The tags `ocx index list` reports for `repository`."""
     report = ocx.json("index", "list", repository)
-    if "items" not in report:
-        return report[repository]
-    return next(entry["tags"] for entry in report["items"] if entry["package"] == repository)
+    identifier = f"{ocx.registry}/{repository}"
+    return next(entry["tags"] for entry in report["items"] if entry["identifier"] == identifier)
 
 
 def _yaml_scalar(value) -> str:
