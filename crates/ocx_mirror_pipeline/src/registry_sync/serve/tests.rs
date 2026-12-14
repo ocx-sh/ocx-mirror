@@ -635,7 +635,7 @@ fn upstream_tree(keys: &[&str], signed: bool) -> VerbatimTree {
         .collect();
     VerbatimTree {
         catalog: format!(
-            "{{ \"format_version\": 1,\n  \"packages\": {{ {} }},\n  \"expires\": \"2027-03-01T00:00:00Z\" }}\n",
+            "{{ \"format_version\": 1,\n  \"packages\": {{ {} }},\n  \"expires_at\": \"2027-03-01T00:00:00Z\" }}\n",
             packages.join(", ")
         )
         .into_bytes(),
