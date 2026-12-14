@@ -463,7 +463,7 @@ class SignedUpstream:
         args = ["index", "sign", str(self.dir), "--registry", registry or self.registry]
         args += ["--key", str(signer.private), "--no-rekor-upload"]
         if expires_in_days is not None:
-            args += ["--expires-in-days", str(expires_in_days)]
+            args += ["--expires-in", f"{expires_in_days}d"]
         env = _ocx_env(self._home, self.registry, password=signer.password)
         return run_ocx(self.ocx_binary, args, env, check=check)
 

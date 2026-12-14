@@ -1036,7 +1036,7 @@ pub(crate) async fn prepare_task(
             compression_threads,
             bin_scan: task.bin_scan,
             libc_lint: task.libc_lint,
-            remote: create::resolves_tags_remotely(),
+            remote: create::resolves_tags_remotely()?,
         };
         let ocx_binary = resolve_ocx_binary().map_err(|error| anyhow::anyhow!(error))?;
         create::create(&ocx_binary, &request.args(), create::CREATE_TIMEOUT)
