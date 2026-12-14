@@ -100,6 +100,17 @@ pub fn no_ci_env() -> NoCiEnv {
     }
 }
 
+/// The version-3 `ocx package push --format json` report a stand-in prints,
+/// with `rolling_tags` as the cascade tags written and zero layer counts.
+pub fn push_report_json(rolling_tags: &[&str]) -> String {
+    let tags: Vec<String> = rolling_tags.iter().map(|tag| format!("\"{tag}\"")).collect();
+    format!(
+        r#"{{"schema_version":3,"identifier":"ocx.sh/test/pkg:1","pinned_identifier":"ocx.sh/test/pkg:1@sha256:{zeros}","digest":"sha256:{zeros}","status":"pushed","rolling_tags_written":[{tags}],"keep_tags_written":[],"layer_counts":{{"mounted_count":0,"uploaded_count":0,"verified_count":0}}}}"#,
+        zeros = "0".repeat(64),
+        tags = tags.join(","),
+    )
+}
+
 /// A stand-in `ocx` whose push fails its first `failures` invocations with
 /// `exit_code` and succeeds afterwards, reporting `tag` as the one cascade tag
 /// written. The attempt count lands in `{dir}/push-attempts` — read it back
@@ -117,9 +128,10 @@ if [ "$attempts" -le {failures} ]; then
   echo 'operation timed out' >&2
   exit {exit_code}
 fi
-echo '{{"cascade_tags_written":["{tag}"],"status":"pushed"}}'
+echo '{report}'
 "#,
         counter = dir.join("push-attempts").display(),
+        report = push_report_json(&[tag]),
     );
     std::fs::write(&script, body).expect("write the fake ocx script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("make the fake ocx executable");

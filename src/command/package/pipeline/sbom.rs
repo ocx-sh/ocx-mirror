@@ -502,6 +502,21 @@ fn select_tags(requested: &[String], listed: Vec<String>) -> Vec<String> {
     }
 }
 
+/// The `package pull` report version this command reads.
+const PULL_REPORT_VERSION: u32 = 2;
+
+/// The part of `ocx --format json package pull` this reads: one row per
+/// requested package, each with its package root.
+#[derive(serde::Deserialize)]
+struct PullReport {
+    items: Vec<PullRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct PullRow {
+    path: PathBuf,
+}
+
 async fn pull_one(ocx: &Path, argv: &[String], destination: &Path) -> Result<(), String> {
     let mut command = tokio::process::Command::new(ocx);
     command.args(argv).kill_on_drop(true);
@@ -522,14 +537,18 @@ async fn pull_one(ocx: &Path, argv: &[String], destination: &Path) -> Result<(),
             ocx_mirror_pipeline::ocx_cli::failure_detail(&stderr, &stdout)
         ));
     }
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|error| format!("unreadable pull report: {error}"))?;
-    let root = report["paths"]
-        .as_object()
-        .and_then(|paths| paths.values().next())
-        .and_then(serde_json::Value::as_str)
+    let report: PullReport = ocx_mirror_pipeline::ocx_cli::decode_report(
+        &String::from_utf8_lossy(&output.stdout),
+        "package pull",
+        PULL_REPORT_VERSION,
+    )
+    .map_err(|error| format!("unreadable pull report: {error}"))?;
+    let root = report
+        .items
+        .first()
+        .map(|row| row.path.as_path())
         .ok_or("the pull report names no package root")?;
-    let (source, destination) = (Path::new(root).join("content"), destination.to_path_buf());
+    let (source, destination) = (root.join("content"), destination.to_path_buf());
     tokio::task::spawn_blocking(move || copy_tree(&source, &destination))
         .await
         .map_err(|error| error.to_string())?

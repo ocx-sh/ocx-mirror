@@ -14,11 +14,14 @@ use std::time::Duration;
 
 use ocx_oci::{PackageRef, Platform};
 
-use super::{failure_detail, forward_ocx_env, resolve_ocx_binary, sign::ocx_child_env};
+use super::{decode_report, failure_detail, forward_ocx_env, resolve_ocx_binary, sign::ocx_child_env};
 
 /// How long one `ocx package inspect` may run before it is killed: a
 /// backstop against a stalled registry connection, not a throughput bound.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The `package inspect` report version this mirror reads.
+const INSPECT_REPORT_VERSION: u32 = 2;
 
 #[derive(serde::Deserialize)]
 struct InspectReport {
@@ -35,6 +38,7 @@ struct InspectedPackage {
 #[derive(serde::Deserialize)]
 struct Candidate {
     /// The identifier as written, plus the leaf's `@sha256:` digest.
+    #[serde(rename = "pinned_identifier")]
     pinned: String,
     platform: Platform,
 }
@@ -89,7 +93,7 @@ const STDERR_WARN_LINES: usize = 20;
 const STDERR_WARN_CHARS: usize = 500;
 
 fn parse_candidates(stdout: &str, requested: &PackageRef) -> Result<Vec<(PackageRef, Platform)>, String> {
-    let report: InspectReport = serde_json::from_str(stdout.trim())
+    let report: InspectReport = decode_report(stdout, "package inspect", INSPECT_REPORT_VERSION)
         .map_err(|e| format!("failed to parse ocx package inspect JSON output: {e}"))?;
     let package = report
         .packages
@@ -131,8 +135,8 @@ mod tests {
     #[test]
     fn candidates_keep_the_written_identifier_and_pin_the_leaf() {
         let doc = format!(
-            r#"{{"schema_version":1,"packages":[{{"candidates":[{{"digest":"{LEAF}",
-            "pinned":"ocx.sh/astral-sh/python-build-standalone:3.14.9@{LEAF}",
+            r#"{{"schema_version":2,"packages":[{{"candidates":[{{"digest":"{LEAF}",
+            "pinned_identifier":"ocx.sh/astral-sh/python-build-standalone:3.14.9@{LEAF}",
             "platform":{{"architecture":"arm64","os":"linux","os.features":["libc.glibc"]}}}}]}}]}}"#
         );
         let parsed = parse_candidates(&doc, &requested()).unwrap();
@@ -143,7 +147,7 @@ mod tests {
 
     #[test]
     fn a_single_manifest_reference_has_no_candidates() {
-        let doc = r#"{"schema_version":1,"packages":[{"layers":[]}]}"#;
+        let doc = r#"{"schema_version":2,"packages":[{"layers":[]}]}"#;
         assert!(parse_candidates(doc, &requested()).unwrap().is_empty());
     }
 
@@ -153,7 +157,7 @@ mod tests {
 
     fn doc_naming(pinned: &str) -> String {
         format!(
-            r#"{{"packages":[{{"candidates":[{{"pinned":"{pinned}",
+            r#"{{"schema_version":2,"packages":[{{"candidates":[{{"pinned_identifier":"{pinned}",
             "platform":{{"architecture":"arm64","os":"linux"}}}}]}}]}}"#
         )
     }

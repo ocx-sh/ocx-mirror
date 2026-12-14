@@ -16,32 +16,62 @@ use std::time::Duration;
 use ocx_exit::ExitCode;
 
 use super::sign::{ResolvedSign, ocx_child_env, sign_push_args};
-use super::{failure_detail, forward_ocx_env};
+use super::{ReportError, decode_report, failure_detail, forward_ocx_env};
 use ocx_mirror_http::retry::jitter;
 use ocx_mirror_report::run_summary::LayerReuse;
 
-/// Parsed JSON output from `ocx package push --cascade --format json`.
+/// What the mirror keeps of an `ocx package push --cascade --format json`
+/// report, under the mirror's own names.
 ///
-/// Fields align with the `PushReport` shape from subsystem-cli.md §2.4.
-///
-/// Every field defaults, so `{}` satisfies the parse (`patch::republish`
-/// relies on that) and an `ocx` predating the layer-mount counters simply
-/// reports zeros rather than failing.
-#[derive(Debug, serde::Deserialize)]
+/// Built from [`PushWire`] by [`parse_push_report`]; the wire names stay in
+/// that one type so the rest of the pipeline, and the persisted
+/// `run-summary.json`, do not follow an ocx rename.
+#[derive(Debug)]
 pub struct PushReport {
-    /// SHA-256 manifest digest of the pushed image. Captured for audit trails
-    /// but not surfaced in run-summary.json in this version.
-    #[serde(default)]
+    /// Digest of the pushed image. Captured for audit trails but not surfaced
+    /// in run-summary.json in this version.
     #[allow(dead_code)]
     pub(crate) manifest_digest: Option<String>,
-    #[serde(default)]
     pub cascade_tags_written: Vec<String>,
-    #[serde(default)]
     pub status: Option<String>,
     /// Layer-push outcome counts (mounted/uploaded/verified) — the shared-wheel
     /// reuse the env path records into `run-summary.json`.
-    #[serde(default)]
     pub(crate) layers: LayerReuse,
+}
+
+/// The `ocx package push` report as ocx prints it. Wire names only.
+#[derive(Debug, serde::Deserialize)]
+struct PushWire {
+    digest: String,
+    status: String,
+    rolling_tags_written: Vec<String>,
+    layer_counts: LayerCountsWire,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LayerCountsWire {
+    mounted_count: usize,
+    uploaded_count: usize,
+    verified_count: usize,
+}
+
+/// The `package push` report version this mirror reads.
+const PUSH_REPORT_VERSION: u32 = 3;
+
+/// Decode one push report through the shared version check and map it onto the
+/// mirror's names.
+pub(crate) fn parse_push_report(stdout: &str) -> Result<PushReport, ReportError> {
+    let wire: PushWire = decode_report(stdout, "package push", PUSH_REPORT_VERSION)?;
+    Ok(PushReport {
+        manifest_digest: Some(wire.digest),
+        cascade_tags_written: wire.rolling_tags_written,
+        status: Some(wire.status),
+        layers: LayerReuse {
+            mounted: wire.layer_counts.mounted_count,
+            uploaded: wire.layer_counts.uploaded_count,
+            verified: wire.layer_counts.verified_count,
+        },
+    })
 }
 
 /// Build the `ocx package push` argv. Pure and unit-testable — locks the flag
@@ -264,7 +294,7 @@ pub async fn push_once(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    serde_json::from_str(stdout.trim()).map_err(|e| PushAttemptError {
+    parse_push_report(&stdout).map_err(|e| PushAttemptError {
         // A push that exited 0 did its work; an unreadable report is this
         // pipeline disagreeing with that `ocx` about a format, which a second
         // run reproduces exactly.

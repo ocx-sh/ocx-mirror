@@ -26,7 +26,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{failure_detail, forward_ocx_env, resolve_ocx_binary};
+use super::{decode_report, failure_detail, forward_ocx_env, resolve_ocx_binary};
 use ocx_mirror_error::MirrorError;
 use ocx_mirror_spec::{KeyConfig, KeylessConfig, Ref, SignConfig};
 
@@ -402,28 +402,18 @@ fn resolve_ref(
     }
 }
 
-/// One swept tag's row, as much of `ocx package sign --tags-file`'s JSON as
-/// this pipeline reads.
+/// The `package sign --tags-file` sweep report version this mirror reads.
+const SWEEP_REPORT_VERSION: u32 = 3;
+
+/// A sweep's report, as much of `ocx package sign --tags-file`'s JSON as this
+/// pipeline reads: `{schema_version, items:[{tag, status, ...}]}`.
 ///
 /// `skipped` is a bare-manifest tag the sweep left alone — `push --sign`
 /// already signed it inline — and it is **not** a failure (C-058). Collected
 /// so the run can say so; `ocx` itself already excludes it from its exit code.
-#[derive(Debug, Default, serde::Deserialize)]
-struct SweepReport {
-    #[serde(default)]
-    tags: Vec<SweptTagRow>,
-}
-
-/// ocx's `--format json` envelope, of which this pipeline reads only `data`.
-///
-/// The rows are nested — `{"schema_version":1,"command":…,"exit_code":…,
-/// "data":{"tags":[…]}}` — so deserializing [`SweepReport`] from the top level
-/// silently yielded an empty `tags` and narrated nothing, for every sweep this
-/// pipeline has ever run.
 #[derive(Debug, serde::Deserialize)]
-struct SweepEnvelope {
-    #[serde(default)]
-    data: SweepReport,
+struct SweepReport {
+    items: Vec<SweptTagRow>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -435,7 +425,7 @@ struct SweptTagRow {
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SweptOutcome {
-    Completed,
+    Succeeded,
     /// `SkippedBareManifest` on ocx's side: nothing to sign at the index level.
     Skipped,
     /// The tag resolves to an index another tag in the same sweep already
@@ -445,7 +435,7 @@ enum SweptOutcome {
     Covered,
     Failed,
     /// A status this ocx emits and this mirror does not know. Keeps the
-    /// envelope parsing — `report_sweep` narrates only `Skipped` and
+    /// report parsing — `report_sweep` narrates only `Skipped` and
     /// `Covered`, so an unrecognised row goes unmentioned rather than
     /// failing the whole report. Never counted as a failure either: the
     /// child's exit code is the verdict.
@@ -669,13 +659,12 @@ async fn run_sign(
 /// signed, and this is only the narration. That is the opposite of `push`,
 /// whose report carries the cascade tags the run then acts on.
 fn report_sweep(stdout: &str, reference: &str) {
-    let Ok(envelope) = serde_json::from_str::<SweepEnvelope>(stdout.trim()) else {
+    let Ok(report) = decode_report::<SweepReport>(stdout, "package sign", SWEEP_REPORT_VERSION) else {
         return;
     };
-    let report = envelope.data;
     let rows = |wanted: SweptOutcome| -> Vec<&str> {
         report
-            .tags
+            .items
             .iter()
             .filter(|row| row.status == wanted)
             .map(|row| row.tag.as_str())

@@ -31,7 +31,7 @@ fn fake_ocx(dir: &Path, log: &Path, exit_code: u8) -> PathBuf {
         dir,
         log,
         exit_code,
-        r#"{"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
+        r#"{"schema_version":2,"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
     )
 }
 
@@ -356,7 +356,7 @@ fn an_announce_that_changed_nothing_is_not_recorded_as_announced() {
         dir.path(),
         &log,
         0,
-        r#"{"status":"unchanged","pull_request_url":null,"written_paths":[]}"#,
+        r#"{"schema_version":2,"status":"unchanged","pull_request_url":null,"written_paths":[]}"#,
     );
     let versions = vec![version_summary(
         "1.20.0",
@@ -400,7 +400,7 @@ fn an_announce_that_opened_a_pull_request_records_it() {
         dir.path(),
         &log,
         0,
-        r#"{"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
+        r#"{"schema_version":2,"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
     );
     let versions = vec![version_summary(
         "1.20.0",
@@ -440,7 +440,7 @@ fn an_unchanged_announce_with_an_ensured_pull_request_still_counts() {
         dir.path(),
         &log,
         0,
-        r#"{"status":"unchanged","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
+        r#"{"schema_version":2,"status":"unchanged","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}"#,
     );
     let versions = vec![version_summary(
         "1.20.0",
@@ -727,15 +727,16 @@ fn the_run_summary_is_on_disk_before_the_announce_starts() {
 case "$*" in
   *"package announce"*)
     if [ -f '{summary}' ]; then echo saw-summary >> '{log}'; else echo saw-nothing >> '{log}'; fi
-    echo '{{"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
+    echo '{{"schema_version":2,"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
     ;;
   *)
-    echo '{{"cascade_tags_written":["3.7.0"],"status":"pushed"}}'
+    echo '{push_report}'
     ;;
 esac
 "#,
             summary = summary_path.display(),
             log = log.display(),
+            push_report = ocx_mirror_test_support::push_report_json(&["3.7.0"]),
         ),
     )
     .unwrap();

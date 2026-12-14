@@ -75,6 +75,53 @@ pub fn forward_ocx_env(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Why an `ocx --format json` report could not be read.
+///
+/// The text names the command and, for a version mismatch, both versions and
+/// the way out, so an operator holding a newer or older `ocx` than this
+/// mirror reads one line instead of a serde error about a missing key.
+#[derive(Debug)]
+pub struct ReportError(String);
+
+impl std::fmt::Display for ReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ReportError {}
+
+/// Read one `ocx --format json` report: check its root `schema_version`
+/// against the version this mirror reads, then decode the shape.
+///
+/// The one place a report's version is judged. A document of another version
+/// is refused whole rather than decoded: a renamed key under `#[serde(default)]`
+/// would otherwise read as an empty value and the run would carry on with it.
+pub fn decode_report<T: serde::de::DeserializeOwned>(
+    stdout: &str,
+    command: &str,
+    expected: u32,
+) -> Result<T, ReportError> {
+    let value: serde_json::Value = serde_json::from_str(stdout.trim())
+        .map_err(|e| ReportError(format!("ocx '{command}' printed no readable JSON ({e})")))?;
+    match value.get("schema_version").and_then(serde_json::Value::as_u64) {
+        Some(found) if found == u64::from(expected) => {}
+        Some(found) => {
+            return Err(ReportError(format!(
+                "ocx '{command}' printed schema_version {found}; this ocx-mirror reads [{expected}]. \
+                 Install the ocx pinned in ocx.toml, or upgrade ocx-mirror."
+            )));
+        }
+        None => {
+            return Err(ReportError(format!(
+                "ocx '{command}' printed no schema_version; this ocx-mirror reads [{expected}]. \
+                 Install the ocx pinned in ocx.toml, or upgrade ocx-mirror."
+            )));
+        }
+    }
+    serde_json::from_value(value).map_err(|e| ReportError(format!("ocx '{command}' printed an unexpected shape: {e}")))
+}
+
 /// The `error` object of the document a failing `ocx --format json` prints on
 /// stdout. Only the fields the operator needs; `kind` and `detail` are slugs,
 /// never secrets.

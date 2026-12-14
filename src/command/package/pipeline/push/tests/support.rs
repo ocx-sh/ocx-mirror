@@ -164,8 +164,9 @@ pub fn fake_ocx_logging_push(dir: &Path, log: &Path) -> PathBuf {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho \"$*\" >> '{log}'\necho '{{\"cascade_tags_written\":[],\"status\":\"pushed\"}}'\n",
+            "#!/bin/sh\necho \"$*\" >> '{log}'\necho '{report}'\n",
             log = log.display(),
+            report = ocx_mirror_test_support::push_report_json(&[]),
         ),
     )
     .unwrap();
@@ -251,7 +252,7 @@ pub fn fake_ocx_pipeline(dir: &Path, log: &Path, announce_exit: u8) -> PathBuf {
 printf '%s\n' "$*" >> '{log}'
 case "$*" in
   *"package announce"*)
-    echo '{{"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
+    echo '{{"schema_version":2,"status":"updated","pull_request_url":"https://github.com/ocx-sh/index/pull/81"}}'
     exit {announce_exit}
     ;;
 esac
@@ -284,15 +285,18 @@ merge "$version"
 case "$*" in
   *--cascade*)
     for t in "$minor" "$major" latest; do merge "$t"; done
-    echo '{{"cascade_tags_written":["'"$minor"'","'"$major"'","latest"],"status":"pushed"}}'
+    echo '{report_head}"rolling_tags_written":["'"$minor"'","'"$major"'","latest"]{report_tail}'
     ;;
   *)
-    echo '{{"cascade_tags_written":[],"status":"pushed"}}'
+    echo '{report_head}"rolling_tags_written":[]{report_tail}'
     ;;
 esac
 "#,
             log = log.display(),
             state = state.display(),
+            // Split around `rolling_tags_written` so the shell can splice the tags it computed.
+            report_head = r#"{"schema_version":3,"digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","status":"pushed","#,
+            report_tail = r#","layer_counts":{"mounted_count":0,"uploaded_count":0,"verified_count":0}}"#,
         ),
     )
     .unwrap();
