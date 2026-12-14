@@ -455,7 +455,7 @@ class SignedUpstream:
     ) -> subprocess.CompletedProcess[str]:
         """`ocx index sign` over the served tree. `key` defaults to the upstream signer.
 
-        Rewrites `c/index.json` with the new `expires` and the signature beside it. Re-signing with a
+        Rewrites `c/index.json` with the new `expires_at` and the signature beside it. Re-signing with a
         smaller `expires_in_days` is a rollback, a larger one a renewal, `0` an expired catalog,
         `key=keys.other` a wrong signer, `registry="other.example"` a signature for another registry.
         """

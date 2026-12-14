@@ -78,7 +78,7 @@ impl Key {
 /// A catalog listing one package, expiring at `expires`.
 pub fn catalog(expires: DateTime<Utc>) -> Vec<u8> {
     format!(
-        r#"{{"format_version":1,"packages":{{"ns/pkg":"{ROOT_DIGEST}"}},"expires":"{}"}}"#,
+        r#"{{"format_version":1,"packages":{{"ns/pkg":"{ROOT_DIGEST}"}},"expires_at":"{}"}}"#,
         expires.to_rfc3339_opts(SecondsFormat::Secs, true)
     )
     .into_bytes()
