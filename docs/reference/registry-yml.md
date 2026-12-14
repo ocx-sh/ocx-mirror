@@ -452,7 +452,7 @@ The mirror runs `ocx index sign` on the staged subtree. The signature attests wh
 
 ### `index_expires_in_days` {#index-expires-in-days}
 
-Integer from 1 to 366. Default 30. The value is passed to `ocx index sign --expires-in-days`. It needs `index_sign`.
+Integer from 1 to 366. Default 30. The value is passed to `ocx index sign --expires-in <n>d`. It needs `index_sign`.
 
 ### `unsigned_index` {#unsigned-index}
 
@@ -727,7 +727,7 @@ source 'ocx.sh': 3 packages failed, so the upstream index cannot be served uncha
 
 ### Mirror-signed mode {#mirror-signed}
 
-With `index_sign`, the mirror derives the index as it does today, in the staging directory. It then runs `ocx index sign <staging subtree> --registry <source registry> --expires-in-days <index_expires_in_days>`. Keyless identity tokens and key passphrases reach the child through its stdin or environment, never argv or a file.
+With `index_sign`, the mirror derives the index as it does today, in the staging directory. It then runs `ocx index sign <staging subtree> --registry <source registry> --expires-in <index_expires_in_days>d`. Keyless identity tokens and key passphrases reach the child through its stdin or environment, never argv or a file.
 
 If `ocx index sign` exits non-zero, times out or cannot start, the source fails with exit 1 and slug `index_sign_failed`. The child's own exit code appears in the message only. The served subtree is unchanged. On success the staged tree is swapped in.
 

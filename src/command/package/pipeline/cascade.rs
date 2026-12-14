@@ -13,7 +13,8 @@
 //! that drives it against the spec's target and closes the index behind it.
 //!
 //! One verb, not two: `repair --dry-run` prints the plan it would apply and
-//! exits 65 when that plan is non-empty, which is exactly what `check` reports.
+//! exits 88 (ocx 0.7 `PendingWork`) when that plan is non-empty, which is
+//! exactly what `check` reports. This command answers 65 for it.
 //! It maps 1:1 onto the generated workflow's `dry_run` input, whose default is
 //! true — so a dispatch that names nothing audits, and repairing is the
 //! deliberate second dispatch.
@@ -34,7 +35,7 @@
 //! - [`MirrorError::SpecNotFound`] / [`MirrorError::SpecInvalid`] from
 //!   `load_spec`.
 //! - [`MirrorError::CascadeUnrepaired`] (exit 65) when the repair ran and
-//!   findings remain — the audit outcome, not a failure of the tool.
+//!   findings remain (ocx exit 65), or a dry run found planned work (ocx exit 88) — the audit outcome, not a failure of the tool.
 //! - [`MirrorError::ExecutionFailed`] when `ocx package cascade repair` cannot
 //!   be run at all, exits some other non-zero code, or the closing announce
 //!   fails.
@@ -61,8 +62,8 @@ pub struct Cascade {
 
     /// Report the repair plan without writing a tag or touching the index.
     ///
-    /// Exits 65 when the plan is non-empty, so a scheduled audit can red on a
-    /// broken cascade without changing anything.
+    /// Exits 65 when the plan is non-empty (ocx itself exits 88), so a
+    /// scheduled audit can red on a broken cascade without changing anything.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -70,6 +71,13 @@ pub struct Cascade {
 /// `ocx package cascade repair`'s exit code for "the repair ran, and findings
 /// remain" — an audit result, deliberately distinct from the tool failing.
 const OCX_FINDINGS_REMAIN: i32 = 65;
+
+/// Its exit code for "a dry run found planned work" (`PendingWork`, ocx 0.7).
+const OCX_PLANNED_WORK: i32 = 88;
+
+fn repair_left_findings(code: Option<i32>) -> bool {
+    matches!(code, Some(OCX_FINDINGS_REMAIN | OCX_PLANNED_WORK))
+}
 
 /// Where the repair records the tags it moved, one per line.
 ///
@@ -96,7 +104,7 @@ impl Cascade {
         }
 
         let status = invoke_cascade_repair(&ocx_binary, &identifier, self.dry_run, tags_file.as_deref()).await?;
-        let unrepaired = status.code() == Some(OCX_FINDINGS_REMAIN);
+        let unrepaired = repair_left_findings(status.code());
         if !status.success() && !unrepaired {
             // Exit 64 is what an `ocx` too old for the argv answers with
             // (clap's unrecognized-argument exit): the verb itself from 0.5.4,
@@ -284,6 +292,17 @@ fn parse_announce_tags(body: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ocx 0.7 reports planned work of a dry run as 88 and a finding left after
+    /// a real repair as 65; both are the audit outcome, never a tool failure.
+    #[test]
+    fn exit_88_and_65_read_as_unrepaired_and_other_codes_do_not() {
+        assert!(repair_left_findings(Some(65)));
+        assert!(repair_left_findings(Some(88)));
+        for other in [Some(0), Some(64), Some(78), Some(1), None] {
+            assert!(!repair_left_findings(other), "{other:?}");
+        }
+    }
 
     /// The plain repair: no flags, identifier positional.
     #[test]
