@@ -151,7 +151,7 @@ fn render_backfill_pull_job(spec: &MirrorSpec, slot: &SpecSlot) -> String {
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "{cli_version}"
           groups: default
@@ -187,7 +187,7 @@ fn render_backfill_sbom_job(slot: &SpecSlot) -> String {
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "{cli_version}"
           groups: default
@@ -241,7 +241,7 @@ fn render_backfill_job(spec: &MirrorSpec, slot: &SpecSlot) -> String {
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "{cli_version}"
           groups: default
