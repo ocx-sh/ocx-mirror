@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -104,7 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -189,7 +189,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -240,7 +240,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -312,7 +312,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           # Absent matrix keys evaluate empty: no project is loaded unless the platform declares `toolchain`.
@@ -443,7 +443,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -504,7 +504,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -671,7 +671,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -708,7 +708,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -741,7 +741,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -806,7 +806,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           persist-credentials: false
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -849,7 +849,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
@@ -951,7 +951,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-      - uses: ocx-sh/setup-ocx@eaeb6788da6191868a1310cc2bba93233b586369  # v1.4.1
+      - uses: ocx-sh/setup-ocx@808def05c25eb1e127026591d3dedcf104183821  # v1.4.2
         with:
           version: "0.6.8"
           groups: default
