@@ -1,9 +1,9 @@
 [metadata]
 lock_version = 4
 declaration_hash_version = 1
-declaration_hash = "sha256:a0116e5d0d4c2c36aa1ec9f25ae5078098757239f11a46f23c2adda642be50e7"
+declaration_hash = "sha256:6d130d54947e2afacf41fd38b58ea034bea2f0193bf96ed8e50532d97c5b9f25"
 generated_by = "ocx 0.6.8"
-generated_at = "2026-12-04T04:30:54Z"
+generated_at = "2026-12-31T00:53:35Z"
 
 [[tool]]
 name = "bazelisk"
@@ -115,15 +115,15 @@ declared = "ocx.sh/lychee/lychee:0.24.2"
 name = "ocx"
 group = "default"
 repository = "ocx.sh/ocx/cli"
-declared = "ocx.sh/ocx/cli:0.6.8-canary_20261202133104"
+declared = "ocx.sh/ocx/cli:0.7.0-canary_20261225102726"
 
 [tool.platforms]
-"darwin/amd64" = "sha256:134c045553bb124aebf657dd560a603ad147955e268464cf9279076ac3c0e0cb"
-"darwin/arm64" = "sha256:b6f937a4ab0dc779b79ca5e919e0e5a1d5d39c59ee8a40114307d3f34a9adc76"
-"linux/amd64" = "sha256:c9ab256ba8ea0a1f431de8aa66b31c677b6661dd4e857a86c42a3636bb5f6659"
-"linux/arm64" = "sha256:3e95200a090c2a3e56254bcc170fe1b285a372b03e66004719d648cd0d06d34b"
-"windows/amd64" = "sha256:1f4c275f67aefc927461ccbb345ebe3dc92b38ea51dffc6f386c66391bfae371"
-"windows/arm64" = "sha256:9a13d7e19c1622a86267adf8fea95e4de687910e88a172c08e4d7acdca47a2c7"
+"darwin/amd64" = "sha256:529287c58191c1abbf80f3d60a1e66fb0d4a47f13d9f91c27cada9d75ccb7e87"
+"darwin/arm64" = "sha256:a1d9708f8130152cd119cd065c42532022cb4a2906512945323dea8f0f1c65ca"
+"linux/amd64" = "sha256:3a528801e3a4f58082b5684cf45a929ee91198727c81a7bb811bda260e0ec0b2"
+"linux/arm64" = "sha256:3017c7f9b877fe17b0596b55b712fb5a201154b596bbb0a30f8fadcafcfb2af6"
+"windows/amd64" = "sha256:007609e0c34892a1c6e4d56d95e21f9d038850359a221be07a4c72ba7210ea19"
+"windows/arm64" = "sha256:0c0f0f7ab7cf1d844dd4bcf9ed512ce3f242e39cc3e2169ab634955defd92fe1"
 
 [[tool]]
 name = "prek"
