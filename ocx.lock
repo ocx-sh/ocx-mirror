@@ -1,9 +1,9 @@
 [metadata]
 lock_version = 4
 declaration_hash_version = 1
-declaration_hash = "sha256:6d130d54947e2afacf41fd38b58ea034bea2f0193bf96ed8e50532d97c5b9f25"
+declaration_hash = "sha256:b46cf11393e9b6479e8d2bb6c9efbb8acae5239169cb8fa7ec33b8fe31445fb4"
 generated_by = "ocx 0.6.8"
-generated_at = "2026-12-31T00:53:35Z"
+generated_at = "2026-12-31T02:30:15Z"
 
 [[tool]]
 name = "bazelisk"
@@ -214,15 +214,15 @@ declared = "ocx.sh/gitleaks/gitleaks:8.30.1"
 name = "grim"
 group = "lint"
 repository = "ocx.sh/grimoire/cli"
-declared = "ocx.sh/grimoire/cli:0.14.3"
+declared = "ocx.sh/grimoire/cli:0.17.2"
 
 [tool.platforms]
-"darwin/amd64" = "sha256:4500862653390bbebd11ed5f6f70ec6d60b8a14a82b8a144156f36ca6f20f55f"
-"darwin/arm64" = "sha256:f19647fabf9bdf82e4151669b6c2b8fbc1f0904c93d20e3f4f6fca968c6adcae"
-"linux/amd64" = "sha256:2ef5983e907167704b14505fc9a4d0bfdc41ad0413d52cbf0621721616111cf7"
-"linux/arm64" = "sha256:1831d9efc4af07333783556f6aa2b246149e0d1bc685fcd929137264103f3814"
-"windows/amd64" = "sha256:ec6f779fd9b9a4c429feb1a841d410b210934a2c013cf7eb3732302ef2a9eb4a"
-"windows/arm64" = "sha256:bcfb88fc6063a6b0808b78a1a943a6c2de633f896747e81e1029651d75c70044"
+"darwin/amd64" = "sha256:ff410cda43ff6b6d388bc0afcf14fd222fdb57f9fba28cd9161dbf83a7ad7b57"
+"darwin/arm64" = "sha256:24f454cc66cc22db16e1d56603bcc8d49799b2414b196e213d62090a834445dd"
+"linux/amd64" = "sha256:5a3fd82eb724d432722aa6031fe6726a5e5097844a740dce216d6565249cc7af"
+"linux/arm64" = "sha256:ecd840d0715d68f2d78400d2da7eacd58ef3265c7e8f5fed1443388dd9aa8f30"
+"windows/amd64" = "sha256:ac1699c2c2a96447c70cab76999965f0cfa4bae301caaf6177199f0f64c8c606"
+"windows/arm64" = "sha256:51b122967ad49cc55c005cd9d584e4b0d5b103b51730ed5023322e73e22acf93"
 
 [[tool]]
 name = "lychee"
