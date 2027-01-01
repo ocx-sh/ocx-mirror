@@ -923,13 +923,13 @@ A package failure under `fail_fast` stops the run after that package, prints the
 A mirrored package brings its signatures with it. Both shapes travel, and both are copied after the manifest they belong to has landed, so the destination never advertises a signature whose bytes are not there yet:
 
 - **Referrers** — anything attached to a manifest through the OCI `subject` field: cosign signatures, SLSA attestations, SBOMs. The mirror reads the source's referrers listing, copies each one by digest, and makes it discoverable at the destination.
-- **Cosign sidecar tags** — the older `sha256-<hex>.sig`, `.att` and `.sbom` convention, which predates the `subject` field. Nothing links these to their subject but the tag name, so the mirror looks all three up by name for every manifest it copies.
+- **Cosign tags** — the older `sha256-<hex>.sig`, `.att` and `.sbom` convention, which predates the `subject` field. Nothing links these to their subject but the tag name, so the mirror looks all three up by name for every manifest it copies.
 
 Both are counted per package, in the run report and under `--format json`:
 
 ```
-Source     Package         Outcome  Referrers  Sidecars  Conflicts  Detail
-upstream   kitware/cmake   copied   4          2         0
+Source     Package         Outcome  Referrers  Cosign tags  Conflicts  Detail
+upstream   kitware/cmake   copied   4          2            0
 ```
 
 ### How a referrer is made discoverable {#referrers-discovery}
@@ -943,7 +943,7 @@ Registries disagree about how referrers are listed, so the mirror asks the desti
 
 The fallback index is **appended to, never replaced**: a subject with four signatures ends up with four entries, and a later run adding a fifth keeps the earlier four. Each entry carries the source's own `artifactType` and annotations, because those are what a verifier filters on — an entry stripped of them is listed but unfindable by kind.
 
-### A sidecar the destination already holds is never overwritten {#sidecar-conflicts}
+### A cosign tag the destination already holds is never overwritten {#cosign-tag-conflicts}
 
 If `sha256-<hex>.sig` exists at the destination pointing at *different* bytes than the source's, the mirror leaves it alone, counts it under `Conflicts`, and the run stays green. Overwriting would replace a signature someone may already have verified with one they have not — and a mirror is not the right place to decide that. Investigate the conflict; if the destination's copy is the stale one, delete that tag and re-run.
 
@@ -959,7 +959,7 @@ Signatures are content from an upstream you do not control, so the sweep is boun
 - A single subject may carry **64** referrers. Past that the package fails rather than the run walking an unbounded graph.
 - The referrers listing is read as a single response. A registry that paginates a listing longer than one page has the remainder ignored — no registry in normal use paginates a signature list, and a mirror that silently followed pages would have no bound at all.
 
-A destination that refuses `subject`-bearing manifests outright — AWS ECR answers `405` to that PUT — fails the package with a message naming the registry, and the rest of the mirror still runs. Such a registry cannot hold referrers at all; use the sidecar convention against it, or a destination that implements the spec.
+A destination that refuses `subject`-bearing manifests outright — AWS ECR answers `405` to that PUT — fails the package with a message naming the registry, and the rest of the mirror still runs. Such a registry cannot hold referrers at all; use the cosign tag convention against it, or a destination that implements the spec.
 
 ### Verification and re-signing {#resign}
 

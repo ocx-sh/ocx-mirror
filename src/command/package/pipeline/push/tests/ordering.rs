@@ -10,7 +10,7 @@ fn registry_tag_newer_than_ignores_rolling_and_canonical_tags() {
     // is 6 chars, so it is not a keep tag at all and pinned nothing. ocx 0.6.0
     // writes `__ocx.keep.<alg>-<hex>`; the frozen legacy `<alg>.<hex>` form
     // still exists in already-published repositories. Both must be skipped, and
-    // so must the OCI referrers / cosign sidecars the copy path now carries.
+    // so must the OCI referrers / cosign tags the copy path now carries.
     let hex = "a".repeat(64);
     let tags: Vec<String> = [
         "latest".to_string(),

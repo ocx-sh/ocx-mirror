@@ -201,7 +201,7 @@ fn both_flags_must_match_the_same_candidate() {
 
 /// A candidate with no identity at all must never satisfy a narrowing filter.
 ///
-/// The `.sig` sidecar is the concrete case — its certificate lives in a
+/// The `.sig` cosign tag is the concrete case — its certificate lives in a
 /// per-layer annotation and upstream deliberately leaves all three fields
 /// `None` — and an unparseable bundle produces the same shape. Matching it
 /// would skip a subject on evidence that says nothing about who signed it.

@@ -346,8 +346,8 @@ fn json_rendering_carries_the_signature_counters_flat_and_at_zero() {
         None,
         SignatureCounts {
             referrers_copied: 3,
-            sidecars_copied: 2,
-            sidecar_conflicts: 1,
+            cosign_tags_copied: 2,
+            cosign_tag_conflicts: 1,
         },
     );
     let none = package("sigstore/cosign", PackageOutcome::Copied, None);
@@ -367,14 +367,14 @@ fn json_rendering_carries_the_signature_counters_flat_and_at_zero() {
     let packages = rendered_json(&report)["sources"][0]["packages"].clone();
 
     assert_eq!(packages[0]["referrers_copied"], 3);
-    assert_eq!(packages[0]["sidecars_copied"], 2);
-    assert_eq!(packages[0]["sidecar_conflicts"], 1);
+    assert_eq!(packages[0]["cosign_tags_copied"], 2);
+    assert_eq!(packages[0]["cosign_tag_conflicts"], 1);
     assert!(
         packages[0].get("signatures").is_none(),
         "the counters are flattened into the row, not nested under a `signatures` object"
     );
 
-    for field in ["referrers_copied", "sidecars_copied", "sidecar_conflicts"] {
+    for field in ["referrers_copied", "cosign_tags_copied", "cosign_tag_conflicts"] {
         assert_eq!(
             packages[1][field], 0,
             "`{field}` must be present at zero — an omitted field reads as \
@@ -400,8 +400,8 @@ fn the_plain_table_renders_every_signature_counter() {
 
     for (header, field) in [
         ("\"Referrers\".into()", "referrers_copied"),
-        ("\"Sidecars\".into()", "sidecars_copied"),
-        ("\"Conflicts\".into()", "sidecar_conflicts"),
+        ("\"Cosign tags\".into()", "cosign_tags_copied"),
+        ("\"Conflicts\".into()", "cosign_tag_conflicts"),
     ] {
         assert!(
             source.contains(header),

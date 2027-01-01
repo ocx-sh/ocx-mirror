@@ -2114,7 +2114,7 @@ def referrer_fallback_tag(subject_digest: str) -> str:
 
     `<algorithm>-<hex truncated to 64>`. sha256 hex is exactly 64 characters,
     so the truncation is a no-op today — spelled out because a longer digest
-    algorithm would move both this and every cosign sidecar tag below with it.
+    algorithm would move both this and every cosign tag below with it.
     """
     algorithm, _, hex_digest = subject_digest.partition(":")
     return f"{algorithm}-{hex_digest[:64]}"
@@ -2206,10 +2206,10 @@ def seed_referrer(
     return referrer_digest
 
 
-def seed_sidecar(registry: str, repository: str, subject_digest: str, suffix: str, salt: bytes) -> str:
-    """Publishes a cosign sidecar tag (`sha256-<hex>.sig`) for `subject_digest`.
+def seed_cosign_tag(registry: str, repository: str, subject_digest: str, suffix: str, salt: bytes) -> str:
+    """Publishes a cosign tag (`sha256-<hex>.sig`) for `subject_digest`.
 
-    Nothing links a sidecar to its subject but the tag name — there is no
+    Nothing links a cosign tag to its subject but the tag name — there is no
     `subject` field and no referrers entry, which is exactly why the copy
     engine has to look the three tags up by name rather than discover them.
     `salt` varies the manifest so two calls produce two distinct digests.
@@ -2217,7 +2217,7 @@ def seed_sidecar(registry: str, repository: str, subject_digest: str, suffix: st
     child = json.loads(fetch_manifest(registry, repository, subject_digest)[1])["manifests"][0]
     child_manifest = json.loads(fetch_manifest(registry, repository, child["digest"])[1])
 
-    sidecar = {
+    manifest = {
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.manifest.v1+json",
         "config": child_manifest["config"],
@@ -2226,7 +2226,7 @@ def seed_sidecar(registry: str, repository: str, subject_digest: str, suffix: st
     }
     tag = f"{referrer_fallback_tag(subject_digest)}{suffix}"
     return put_manifest(
-        registry, repository, tag, json.dumps(sidecar).encode(), "application/vnd.oci.image.manifest.v1+json"
+        registry, repository, tag, json.dumps(manifest).encode(), "application/vnd.oci.image.manifest.v1+json"
     )
 
 
@@ -2403,7 +2403,7 @@ def test_a_destination_with_a_referrers_api_gets_no_fallback_tag(
     )
 
 
-def test_a_cosign_sidecar_tag_travels_and_a_conflicting_one_is_skipped(
+def test_a_cosign_tag_travels_and_a_conflicting_one_is_skipped(
     sync: MirrorRunner,
     ocx_binary: Path,
     registry: str,
@@ -2412,18 +2412,18 @@ def test_a_cosign_sidecar_tag_travels_and_a_conflicting_one_is_skipped(
     published_index_server,
     tmp_path: Path,
 ) -> None:
-    """S-055: the three cosign sidecar tags are copied, and never overwritten.
+    """S-055: the three cosign tags are copied, and never overwritten.
 
     Nothing but the tag name links `sha256-<hex>.sig` to its subject, so the
     sweep looks all three names up rather than discovering them. The second
-    run repoints the *source* sidecar at different bytes while the destination
+    run repoints the *source* cosign tag at different bytes while the destination
     still holds the first: overwriting there would replace a signature an
     operator may already have verified, so the mirror skips and counts it.
     """
     package = f"testns/{unique_mirror_repo}"
     digest, body = seed_version(ocx_binary, registry, package, "1.0.0", tmp_path / "push")
-    signature = seed_sidecar(registry, package, digest, ".sig", b"first")
-    attestation = seed_sidecar(registry, package, digest, ".att", b"attested")
+    signature = seed_cosign_tag(registry, package, digest, ".sig", b"first")
+    attestation = seed_cosign_tag(registry, package, digest, ".att", b"attested")
 
     write_published_index_tree(
         published_index_server.dir,
@@ -2437,24 +2437,24 @@ def test_a_cosign_sidecar_tag_travels_and_a_conflicting_one_is_skipped(
     assert result.returncode == 0, outcome(result)
 
     row = report_json(result)["sources"][0]["packages"][0]
-    assert row["sidecars_copied"] == 2, f"the .sig and .att tags must both travel\n{row}"
-    assert row["sidecar_conflicts"] == 0, row
+    assert row["cosign_tags_copied"] == 2, f"the .sig and .att tags must both travel\n{row}"
+    assert row["cosign_tag_conflicts"] == 0, row
 
     destination = destination_repository(package)
     base = referrer_fallback_tag(digest)
     assert fetch_manifest(mirror_registry, destination, f"{base}.sig")[0] == signature
     assert fetch_manifest(mirror_registry, destination, f"{base}.att")[0] == attestation
     assert manifest_absent(mirror_registry, destination, f"{base}.sbom"), (
-        "a sidecar the source does not have must not be invented at the destination"
+        "a cosign tag the source does not have must not be invented at the destination"
     )
 
     # Upstream re-signs: same tag, different bytes, destination already holds
-    # the old ones. A second version goes in alongside it because the sidecar
+    # the old ones. A second version goes in alongside it because the cosign tag
     # tags are invisible to the source catalog — without a catalog change the
     # short-circuit (C-039) would end the second run before any sweep ran, and
     # the test would pass by never executing the path it is about.
-    replaced = seed_sidecar(registry, package, digest, ".sig", b"second")
-    assert replaced != signature, "the fixture must actually change the sidecar's digest"
+    replaced = seed_cosign_tag(registry, package, digest, ".sig", b"second")
+    assert replaced != signature, "the fixture must actually change the cosign tag's digest"
     next_digest, next_body = seed_version(ocx_binary, registry, package, "1.0.1", tmp_path / "push-next")
     write_published_index_tree(
         published_index_server.dir,
@@ -2469,10 +2469,10 @@ def test_a_cosign_sidecar_tag_travels_and_a_conflicting_one_is_skipped(
     )
 
     rerun = run_sync(sync, spec, "--format", "json")
-    assert rerun.returncode == 0, f"a sidecar conflict is a skip, never a failure\n{outcome(rerun)}"
+    assert rerun.returncode == 0, f"a cosign tag conflict is a skip, never a failure\n{outcome(rerun)}"
 
     row = report_json(rerun)["sources"][0]["packages"][0]
-    assert row["sidecar_conflicts"] == 1, f"the conflict must be counted, not silent\n{row}"
+    assert row["cosign_tag_conflicts"] == 1, f"the conflict must be counted, not silent\n{row}"
     assert fetch_manifest(mirror_registry, destination, f"{base}.sig")[0] == signature, (
         "the destination's existing signature must survive — overwriting it is the defect"
     )
@@ -2489,10 +2489,10 @@ def test_a_dry_run_over_a_signed_package_measures_and_fails_nothing(
 ) -> None:
     """S-019's signing half: `--dry-run` over a package carrying signatures writes nothing, and measures them.
 
-    The regression this guards is specific: the referrer sweep and the sidecar
+    The regression this guards is specific: the referrer sweep and the cosign tag
     sweep are the two paths that write to the destination *outside* the
     manifest walk, so a dry run that forgot either would push a fallback index
-    or a sidecar tag while reporting that it copied nothing.
+    or a cosign tag while reporting that it copied nothing.
 
     The byte assertion is the other half, and it is a *value*, not a walk: two
     dry runs differing only by a referrer that carries blobs nothing else in
@@ -2503,7 +2503,7 @@ def test_a_dry_run_over_a_signed_package_measures_and_fails_nothing(
     """
     package = f"testns/{unique_mirror_repo}"
     digest, body = seed_version(ocx_binary, registry, package, "1.0.0", tmp_path / "push")
-    seed_sidecar(registry, package, digest, ".sig", b"first")
+    seed_cosign_tag(registry, package, digest, ".sig", b"first")
 
     write_published_index_tree(
         published_index_server.dir,

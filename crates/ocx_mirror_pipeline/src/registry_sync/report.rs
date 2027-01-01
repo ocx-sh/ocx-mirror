@@ -240,11 +240,11 @@ pub enum AdoptionOutcome {
 pub struct SignatureCounts {
     /// Referrer manifests carried across.
     pub referrers_copied: usize,
-    /// Cosign sidecar tags carried across.
-    pub sidecars_copied: usize,
-    /// Sidecar tags the destination already held at a different digest, so
+    /// Cosign tags carried across.
+    pub cosign_tags_copied: usize,
+    /// Cosign tags the destination already held at a different digest, so
     /// they were skipped rather than overwritten.
-    pub sidecar_conflicts: usize,
+    pub cosign_tag_conflicts: usize,
 }
 
 /// What happened to one package.
@@ -388,7 +388,7 @@ pub fn report_registry_sync(report: &RegistrySyncReport, format: OutputFormat, p
             let mut names = Vec::new();
             let mut outcomes = Vec::new();
             let mut referrers = Vec::new();
-            let mut sidecars = Vec::new();
+            let mut cosign_tags = Vec::new();
             let mut conflicts = Vec::new();
             let mut details = Vec::new();
 
@@ -398,8 +398,8 @@ pub fn report_registry_sync(report: &RegistrySyncReport, format: OutputFormat, p
                     names.push(package.name.clone());
                     outcomes.push(package.outcome.label().to_string());
                     referrers.push(package.signatures.referrers_copied.to_string());
-                    sidecars.push(package.signatures.sidecars_copied.to_string());
-                    conflicts.push(package.signatures.sidecar_conflicts.to_string());
+                    cosign_tags.push(package.signatures.cosign_tags_copied.to_string());
+                    conflicts.push(package.signatures.cosign_tag_conflicts.to_string());
                     details.push(package.detail.clone().unwrap_or_default());
                 }
             }
@@ -415,11 +415,11 @@ pub fn report_registry_sync(report: &RegistrySyncReport, format: OutputFormat, p
                         "Package".into(),
                         "Outcome".into(),
                         "Referrers".into(),
-                        "Sidecars".into(),
+                        "Cosign tags".into(),
                         "Conflicts".into(),
                         "Detail".into(),
                     ],
-                    &[sources, names, outcomes, referrers, sidecars, conflicts, details]
+                    &[sources, names, outcomes, referrers, cosign_tags, conflicts, details]
                         .map(|c| c.into_iter().map(Cell::from).collect::<Vec<_>>()),
                 );
                 println!("---");

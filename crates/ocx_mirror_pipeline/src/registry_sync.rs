@@ -1673,7 +1673,7 @@ fn record_tag(
         Ok((stats, bytes)) => {
             tracing::info!(
                 "copied {package:?} tag {:?}: {} manifest(s), {} blob(s) skipped, {} mounted, {} uploaded \
-                 ({} bytes), {} referrer(s), {} sidecar(s), {} sidecar conflict(s)",
+                 ({} bytes), {} referrer(s), {} cosign tag(s), {} cosign tag conflict(s)",
                 entry.tag,
                 stats.manifests,
                 stats.blobs_skipped,
@@ -1681,8 +1681,8 @@ fn record_tag(
                 stats.blobs_uploaded,
                 stats.bytes_uploaded,
                 stats.referrers_copied,
-                stats.sidecars_copied,
-                stats.sidecar_conflicts
+                stats.cosign_tags_copied,
+                stats.cosign_tag_conflicts
             );
             totals.merge(stats);
             confirmed.insert(entry.tag.clone());
@@ -2000,8 +2000,8 @@ fn package_report(name: &str, step: PackageStep, stats: registry_copy::CopyStats
         tags_skipped: 0,
         signatures: report::SignatureCounts {
             referrers_copied: stats.referrers_copied,
-            sidecars_copied: stats.sidecars_copied,
-            sidecar_conflicts: stats.sidecar_conflicts,
+            cosign_tags_copied: stats.cosign_tags_copied,
+            cosign_tag_conflicts: stats.cosign_tag_conflicts,
         },
         resign: report::ResignReport::default(),
     }

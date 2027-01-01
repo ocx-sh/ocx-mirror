@@ -135,7 +135,7 @@ impl SignFilter {
 /// backfill must not produce.
 ///
 /// `None` on the candidate never matches a *present* constraint. A `.sig`
-/// sidecar leaves all three identity fields `None` by design, and so does a
+/// cosign tag leaves all three identity fields `None` by design, and so does a
 /// bundle that would not parse; matching either would skip a subject on
 /// evidence that says nothing about who signed it.
 fn constraint_holds(wanted: Option<&str>, found: Option<&str>) -> bool {
@@ -439,7 +439,7 @@ impl BatchReport {
 /// A thin adapter over `ocx_sign`'s own listing rather than a second
 /// implementation of it (IDIOM-11). That function already does exactly what
 /// C-074 specifies — one referrers page with the `sha256-<hex>` fallback, both
-/// filtered to the two signature artifact types, plus the `.sig` sidecar tag —
+/// filtered to the two signature artifact types, plus the `.sig` cosign tag —
 /// and it additionally drops a DSSE **attestation** wearing the signature
 /// artifact type, which no artifact-type filter can do and which is the exact
 /// mistake that would skip an unsigned subject.

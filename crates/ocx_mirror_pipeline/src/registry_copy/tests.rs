@@ -1142,30 +1142,30 @@ fn a_carried_referrer_descriptor_keeps_what_a_reader_filters_on() {
     );
 }
 
-// ── C-062 — cosign sidecar tags ─────────────────────────────────────────────
+// ── C-062 — cosign tags ─────────────────────────────────────────────
 
-/// The sidecar tag is the referrers fallback tag plus a suffix.
+/// The cosign tag is the referrers fallback tag plus a suffix.
 ///
 /// Not a coincidence worth leaving implicit: cosign's `sha256-<hex>.sig` and
 /// the OCI fallback tag `sha256-<hex>` share a prefix exactly because a sha256
 /// hex string is already 64 characters, so the spec's "truncate to 64"
 /// truncates nothing. A future algorithm with a longer digest would move both.
 #[test]
-fn a_sidecar_tag_extends_the_referrers_fallback_tag() {
+fn a_cosign_tag_extends_the_referrers_fallback_tag() {
     let subject = digest_of(4);
     let fallback = ocx_oci::tag::referrer_fallback_tag(&subject);
 
-    for suffix in SIDECAR_SUFFIXES {
-        let tag = sidecar_tag(&subject, suffix);
+    for suffix in COSIGN_TAG_SUFFIXES {
+        let tag = cosign_tag(&subject, suffix);
         assert_eq!(tag, format!("{fallback}{suffix}"));
         assert!(
             is_legal_oci_tag(&tag),
-            "a sidecar tag must be publishable at the destination: {tag}"
+            "a cosign tag must be publishable at the destination: {tag}"
         );
     }
 
     assert!(
-        SIDECAR_SUFFIXES.contains(&".sig"),
+        COSIGN_TAG_SUFFIXES.contains(&".sig"),
         "the signature suffix is the one every cosign user has"
     );
 }
@@ -1268,7 +1268,7 @@ fn only_a_subject_bearing_push_reads_a_405_as_a_subject_refusal() {
 /// `ClientError` collapses 429/502/503/504/timeout into one variant, so the
 /// only honest predicate matches that variant — and it must **not** match an
 /// authoritative not-found, which is the answer `destination_tag_digest` reads
-/// as "no sidecar here yet" and would otherwise retry `max_retries` times
+/// as "no cosign tag here yet" and would otherwise retry `max_retries` times
 /// before reaching the same conclusion.
 #[test]
 fn only_a_transient_transport_failure_is_retried() {
@@ -1379,8 +1379,8 @@ fn only_an_upload_moves_bytes() {
             blobs_uploaded: 1,
             bytes_uploaded: 900,
             referrers_copied: 0,
-            sidecars_copied: 0,
-            sidecar_conflicts: 0,
+            cosign_tags_copied: 0,
+            cosign_tag_conflicts: 0,
         },
         "a skipped or mounted blob transfers nothing"
     );
@@ -1399,8 +1399,8 @@ fn child_counters_fold_into_the_parent() {
         blobs_uploaded: 3,
         bytes_uploaded: 42,
         referrers_copied: 2,
-        sidecars_copied: 1,
-        sidecar_conflicts: 3,
+        cosign_tags_copied: 1,
+        cosign_tag_conflicts: 3,
     });
 
     assert_eq!(parent.manifests, 7);
@@ -1408,8 +1408,8 @@ fn child_counters_fold_into_the_parent() {
     // The signature counters fold the same way: a referrer copied inside a
     // child walk is a referrer this package carried (C-064).
     assert_eq!(parent.referrers_copied, 2);
-    assert_eq!(parent.sidecars_copied, 1);
-    assert_eq!(parent.sidecar_conflicts, 3);
+    assert_eq!(parent.cosign_tags_copied, 1);
+    assert_eq!(parent.cosign_tag_conflicts, 3);
 }
 
 // ── C-046 — client construction ─────────────────────────────────────────────
@@ -1659,7 +1659,7 @@ async fn a_blob_body_longer_than_its_declared_size_is_refused() {
 /// The estimate exists so an operator can size a first sync, and a run that
 /// measured only the manifests while the real run also moved every signature
 /// would under-report by the whole signature surface. Both halves are asserted
-/// because they fail independently: the referrer sweep and the sidecar sweep
+/// because they fail independently: the referrer sweep and the cosign tag sweep
 /// are separate loops, and dropping either leaves the other still measuring.
 ///
 /// Structural, and the reason is what makes `--dry-run` cheap in the first
@@ -1672,7 +1672,7 @@ async fn a_blob_body_longer_than_its_declared_size_is_refused() {
 /// seeds a referrer carrying blobs its subject does not via `put_blob` and
 /// asserts the estimate grows by exactly their length.
 #[test]
-fn the_dry_run_measurement_walks_referrers_and_sidecars() {
+fn the_dry_run_measurement_walks_referrers_and_cosign_tags() {
     let body = module_source_without_comments();
 
     let walk = function_body(&body, "missing_descriptors_at");
@@ -1688,8 +1688,8 @@ fn the_dry_run_measurement_walks_referrers_and_sidecars() {
         "the measurement must enumerate referrers"
     );
     assert!(
-        measured.contains("SIDECAR_SUFFIXES"),
-        "the measurement must enumerate the cosign sidecar tags"
+        measured.contains("COSIGN_TAG_SUFFIXES"),
+        "the measurement must enumerate the cosign tags"
     );
     // The same ceilings as the copy: a hostile referrer graph must not be
     // walkable through the cheap path just because it moves no bytes.
@@ -1708,7 +1708,7 @@ fn the_dry_run_measurement_walks_referrers_and_sidecars() {
 /// its subject, so publishing one before the subject landed leaves the
 /// destination holding a signature over content it does not have — precisely
 /// the state a registry with referrer garbage collection is entitled to
-/// delete. The sidecar sweep is second only because its tag is derived from
+/// delete. The cosign tag sweep is second only because its tag is derived from
 /// the same digest.
 ///
 /// Structural, and for the same reason as the guard below: the seam is
@@ -1725,7 +1725,7 @@ fn the_subject_is_pushed_before_either_sweep_runs() {
     let push = walk
         .find("push_manifest(")
         .expect("the walk must push the subject's own manifest, or this guard tests nothing");
-    for sweep in ["copy_referrers(", "copy_sidecars("] {
+    for sweep in ["copy_referrers(", "copy_cosign_tags("] {
         let call = walk
             .find(sweep)
             .unwrap_or_else(|| panic!("`{sweep}` must be reached from the copy walk"));
@@ -1737,11 +1737,11 @@ fn the_subject_is_pushed_before_either_sweep_runs() {
     }
 
     // The guard is only worth anything while the sweeps are reachable at all:
-    // the `hop` gate is what turns them off for a sidecar's own subtree, and a
+    // the `hop` gate is what turns them off for a cosign tag's own subtree, and a
     // gate that stopped matching would leave the ordering above vacuously true.
     assert!(
         walk.contains("if let Some(hop) = carriage.hop"),
-        "the sweeps must stay gated on the carriage's hop, or a sidecar walks its own sidecars"
+        "the sweeps must stay gated on the carriage's hop, or a cosign tag walks its own cosign tags"
     );
 }
 
@@ -1825,7 +1825,7 @@ fn a_fallback_entry_is_appended_only_after_its_referrer_landed() {
 
     // The append has exactly one caller, so the ordering above is the whole
     // story rather than one path of several.
-    let callers: Vec<&str> = ["copy_referrers", "copy_sidecars", "copy_manifest_tree_at"]
+    let callers: Vec<&str> = ["copy_referrers", "copy_cosign_tags", "copy_manifest_tree_at"]
         .into_iter()
         .filter(|name| function_body(&body, name).contains("append_fallback("))
         .collect();
@@ -1849,7 +1849,7 @@ fn both_manifest_walks_descend_the_depth_counter() {
 
     for walk in ["copy_manifest_tree_at", "missing_descriptors_at"] {
         // Anchored on the definition and on the recursion's own argument, not
-        // on an occurrence ordinal: the referrer and sidecar sweeps added call
+        // on an occurrence ordinal: the referrer and cosign tag sweeps added call
         // sites to both walks, and an `nth(2)` guard silently walks onto the
         // wrong one every time another is added.
         let body = function_body(&body, walk);
@@ -1970,7 +1970,7 @@ fn the_walk_pushes_a_narrowed_index_and_its_referrers_never() {
         "push_manifest(",
         "push_canonical_tag(",
         "copy_referrers(",
-        "copy_sidecars(",
+        "copy_cosign_tags(",
     ] {
         let positions: Vec<_> = walk.match_indices(call).map(|(at, _)| at).collect();
         assert!(!positions.is_empty(), "walk calls {call}, or this guard tests nothing");

@@ -160,7 +160,7 @@ const REFERRER_DEPTH_CEILING: usize = 2;
 /// turning one tag into 4096 nested copies.
 const REFERRER_COUNT_CEILING: usize = 64;
 
-/// The cosign sidecar tag suffixes, appended to [`referrer_fallback_tag`]'s
+/// The cosign tag suffixes, appended to [`referrer_fallback_tag`]'s
 /// spelling of a subject digest (C-062).
 ///
 /// [`referrer_fallback_tag`]: ocx_oci::tag::referrer_fallback_tag
@@ -176,20 +176,20 @@ const REFERRER_COUNT_CEILING: usize = 64;
 /// mirror that copies only the referrers graph silently drops every cosign
 /// signature written before OCI 1.1.
 ///
-/// **Duplicates ocx's `package::tag::SIDECAR_SUFFIXES`** (`tag.rs:205-207`),
-/// identical today and asymmetrically consumed: the backfill's tag filter
-/// reaches *ocx's* list through `Tag::is_reserved_str`, while this sweep uses
+/// **Duplicates ocx's `ocx_oci::tag::SIDECAR_SUFFIXES`**, identical today and
+/// asymmetrically consumed: the backfill's tag filter reaches *ocx's* list
+/// through `Tag::is_reserved_str`, while this sweep uses
 /// this one. A fourth suffix added upstream would therefore be **reserved by
 /// the backfill and not carried by `registry sync`** — one-sided and silent.
 ///
-/// Not deduplicated here because ocx's list and its `sidecar_tag` are both
+/// Not deduplicated here because ocx's list is
 /// `pub(crate)`, and `is_reserved_str` cannot substitute: it is a predicate
 /// ("is this tag reserved") where the sweep needs an enumerator ("which tags
 /// do I go fetch"). Closing it needs an ocx export — tracked upstream at
 /// ocx-sh/ocx#404. The mitigating fact is that both the list and
 /// `is_referrer_fallback_tag` sit within six lines of each other in `tag.rs`,
 /// so whoever adds a fourth is already editing the place that must change.
-const SIDECAR_SUFFIXES: [&str; 3] = [".sig", ".att", ".sbom"];
+const COSIGN_TAG_SUFFIXES: [&str; 3] = [".sig", ".att", ".sbom"];
 
 /// The reserved tag carrying a package's rendered description (C-025).
 ///
@@ -510,7 +510,7 @@ pub enum ReferrerDestination {
 /// the call site says neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubjectCarriage {
-    /// An ordinary manifest — a tag's content, a platform manifest, a sidecar.
+    /// An ordinary manifest — a tag's content, a platform manifest, a cosign tag.
     Absent,
     /// A referrer manifest, whose `subject` is the whole reason it exists.
     Present,
@@ -518,7 +518,7 @@ enum SubjectCarriage {
 
 /// Which platform manifests of a tag's own image index a copy walks.
 ///
-/// Applied at the top of the walk only: referrers, sidecars and nested
+/// Applied at the top of the walk only: referrers, cosign tags and nested
 /// indexes below it are copied whole.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PlatformFilter {
@@ -661,7 +661,7 @@ pub async fn source_single_platform(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Carriage {
     /// The referrer hop this manifest sits at, or `None` where the sweep does
-    /// not run below it at all — a sidecar's own subtree, which is a leaf by
+    /// not run below it at all — a cosign tag's own subtree, which is a leaf by
     /// construction.
     hop: Option<usize>,
     /// How a `405` from the destination is read for this manifest's push.
@@ -702,12 +702,12 @@ impl Carriage {
         }
     }
 
-    /// The carriage a cosign sidecar is copied under.
+    /// The carriage a cosign tag is copied under.
     ///
-    /// `hop: None` — a sidecar is discovered by tag name alone, so its own
-    /// referrers and sidecars are not part of any subject's graph, and
+    /// `hop: None` — a cosign tag is discovered by tag name alone, so its own
+    /// referrers and cosign tags are not part of any subject's graph, and
     /// sweeping them would walk `.sig.sig` tags forever.
-    fn sidecar() -> Self {
+    fn cosign_tag() -> Self {
         Self {
             hop: None,
             subject: SubjectCarriage::Absent,
@@ -726,11 +726,11 @@ pub struct CopyStats {
     /// Referrer manifests carried across, counted once per (repository,
     /// digest) pair the sweep actually copied (C-064).
     pub referrers_copied: usize,
-    /// Cosign sidecar tags carried across (C-064).
-    pub sidecars_copied: usize,
-    /// Sidecar tags **not** carried because the destination already holds that
+    /// Cosign tags carried across (C-064).
+    pub cosign_tags_copied: usize,
+    /// Cosign tags **not** carried because the destination already holds that
     /// tag at a different digest (C-062, C-064).
-    pub sidecar_conflicts: usize,
+    pub cosign_tag_conflicts: usize,
 }
 
 impl CopyStats {
@@ -742,8 +742,8 @@ impl CopyStats {
         self.blobs_uploaded += other.blobs_uploaded;
         self.bytes_uploaded += other.bytes_uploaded;
         self.referrers_copied += other.referrers_copied;
-        self.sidecars_copied += other.sidecars_copied;
-        self.sidecar_conflicts += other.sidecar_conflicts;
+        self.cosign_tags_copied += other.cosign_tags_copied;
+        self.cosign_tag_conflicts += other.cosign_tag_conflicts;
     }
 
     /// Record one blob outcome and the bytes it moved.
@@ -1076,8 +1076,8 @@ fn push_failure(
     }
 }
 
-/// The cosign sidecar tag for `subject` and one suffix (C-062).
-fn sidecar_tag(subject: &Digest, suffix: &str) -> String {
+/// The cosign tag for `subject` and one suffix (C-062).
+fn cosign_tag(subject: &Digest, suffix: &str) -> String {
     format!("{}{suffix}", ocx_oci::tag::referrer_fallback_tag(subject))
 }
 
@@ -1238,7 +1238,7 @@ fn is_rate_limited(error: &OciDistributionError) -> bool {
 /// avoid.
 ///
 /// Wider than [`is_rate_limited`] by the three 5xx codes, and deliberately so:
-/// without it a destination hiccup on a sidecar conflict check aborts the whole
+/// without it a destination hiccup on a cosign tag conflict check aborts the whole
 /// run, while the identical hiccup on the blob probe beside it costs
 /// `max_retries` and continues.
 fn is_transient(error: &ClientError) -> bool {
@@ -1450,7 +1450,7 @@ fn addressed(reference: &Reference, digest: &Digest) -> Reference {
 /// one, so a caller wanting `<repo>:<tag>` at the destination must pass a
 /// tag-only reference. Children are always addressed by digest.
 ///
-/// The referrer sweep and the cosign sidecar sweep run per copied manifest and
+/// The referrer sweep and the cosign tag sweep run per copied manifest and
 /// **after** the push (C-060): a referrer's `subject` names this manifest, so
 /// publishing the referrer first would leave the destination holding a
 /// signature over content it does not have — the state a registry with
@@ -1642,7 +1642,7 @@ async fn copy_manifest_tree_at(
     // manifest's digest, which the destination now holds.
     if let Some(hop) = carriage.hop {
         stats.merge(copy_referrers(source_reference, destination_reference, digest, context, depth, hop).await?);
-        stats.merge(copy_sidecars(source_reference, destination_reference, digest, context, depth).await?);
+        stats.merge(copy_cosign_tags(source_reference, destination_reference, digest, context, depth).await?);
     }
 
     Ok((stats, bytes))
@@ -2360,23 +2360,23 @@ async fn append_fallback(
     })
 }
 
-/// Carry every cosign sidecar tag parked beside one copied manifest (C-062).
+/// Carry every cosign tag parked beside one copied manifest (C-062).
 ///
 /// The pre-OCI-1.1 scheme: a signature at `sha256-<hex>.sig` in the subject's
 /// own repository, linked to its subject by the tag name alone. An absent tag
 /// is a no-op — most manifests have none.
 ///
 /// A destination already holding that tag **at a different digest** is skipped
-/// and counted in [`CopyStats::sidecar_conflicts`], never overwritten: the tag
+/// and counted in [`CopyStats::cosign_tag_conflicts`], never overwritten: the tag
 /// is mutable and the local one may be a signature the operator produced,
 /// while an upstream that re-signed is not evidence the local signature is
-/// wrong. The package still succeeds — a conflicting sidecar is a fact to
+/// wrong. The package still succeeds — a conflicting cosign tag is a fact to
 /// report, not a copy failure.
 ///
 /// # Errors
 ///
-/// [`CopyError`] from the walk that copies a sidecar's own content.
-async fn copy_sidecars(
+/// [`CopyError`] from the walk that copies a cosign tag's own content.
+async fn copy_cosign_tags(
     source_reference: &Reference,
     destination_reference: &Reference,
     digest: &Digest,
@@ -2384,9 +2384,9 @@ async fn copy_sidecars(
     depth: usize,
 ) -> Result<CopyStats, CopyError> {
     let mut stats = CopyStats::default();
-    for suffix in SIDECAR_SUFFIXES {
-        let tag = sidecar_tag(digest, suffix);
-        let Some(content) = source_sidecar(source_reference, &tag, context).await? else {
+    for suffix in COSIGN_TAG_SUFFIXES {
+        let tag = cosign_tag(digest, suffix);
+        let Some(content) = source_cosign_tag(source_reference, &tag, context).await? else {
             continue;
         };
         let destination_tag = Reference::with_tag(
@@ -2399,8 +2399,8 @@ async fn copy_sidecars(
         {
             // `{tag:?}` because the tag is derived from an upstream digest and
             // reaches a log an operator reads (CWE-117).
-            tracing::warn!("skipping sidecar {tag:?}: the destination already holds it at {held}, not {content}");
-            stats.sidecar_conflicts += 1;
+            tracing::warn!("skipping cosign tag {tag:?}: the destination already holds it at {held}, not {content}");
+            stats.cosign_tag_conflicts += 1;
             continue;
         }
         let (carried, _bytes) = Box::pin(copy_manifest_tree_at(
@@ -2409,26 +2409,26 @@ async fn copy_sidecars(
             &content,
             context,
             depth,
-            Carriage::sidecar(),
+            Carriage::cosign_tag(),
             &PlatformFilter::All,
         ))
         .await?;
         stats.merge(carried);
-        stats.sidecars_copied += 1;
+        stats.cosign_tags_copied += 1;
     }
     Ok(stats)
 }
 
-/// The digest one cosign sidecar tag resolves to at the source, or `None` when
+/// The digest one cosign tag resolves to at the source, or `None` when
 /// the tag is absent (C-062).
 ///
 /// An absent tag is the overwhelmingly common case — most manifests carry no
-/// sidecar at all — so it is an `Ok(None)`, never an error.
+/// cosign tag at all — so it is an `Ok(None)`, never an error.
 ///
 /// # Errors
 ///
 /// [`CopyError::SourceUnavailable`] when the source cannot answer.
-async fn source_sidecar(
+async fn source_cosign_tag(
     source_reference: &Reference,
     tag: &str,
     context: &CopyContext,
@@ -2438,7 +2438,7 @@ async fn source_sidecar(
         .source_index
         .fetch_manifest_raw_bytes(&identifier)
         .await
-        .map_err(|error| CopyError::SourceUnavailable(format!("sidecar {identifier}: {error}")))?;
+        .map_err(|error| CopyError::SourceUnavailable(format!("cosign tag {identifier}: {error}")))?;
     Ok(fetched.map(|(_bytes, content, _manifest)| content))
 }
 
@@ -2603,7 +2603,7 @@ pub async fn copy_description(
 /// estimate is therefore exact for the bytes that dominate it and short by the
 /// manifest bodies.
 ///
-/// **Referrers and cosign sidecars are measured** (C-065), under the same
+/// **Referrers and cosign tags are measured** (C-065), under the same
 /// carriage rules the copy walk uses, because a copy moves them and an
 /// estimate that omitted them would understate every signed package. Their
 /// *presence* is never a failure — that refusal was v1's, and removing it is
@@ -2720,7 +2720,7 @@ async fn missing_descriptors_at(
     Ok(missing)
 }
 
-/// The referrer and sidecar half of [`missing_descriptors_for`] (C-065).
+/// The referrer and cosign tag half of [`missing_descriptors_for`] (C-065).
 ///
 /// Split out rather than inlined so the walk above reads as one shape — fetch,
 /// verify, decompose, probe — with the signature surface named once beside it.
@@ -2760,13 +2760,13 @@ async fn missing_signature_descriptors(
         }
     }
 
-    for suffix in SIDECAR_SUFFIXES {
-        let tag = sidecar_tag(digest, suffix);
-        let Some(content) = source_sidecar(source_reference, &tag, context).await? else {
+    for suffix in COSIGN_TAG_SUFFIXES {
+        let tag = cosign_tag(digest, suffix);
+        let Some(content) = source_cosign_tag(source_reference, &tag, context).await? else {
             continue;
         };
         // The conflict check is a *copy* decision, not a measurement one: a
-        // conflicting sidecar moves no bytes either way, and asking would cost
+        // conflicting cosign tag moves no bytes either way, and asking would cost
         // one destination read per suffix per manifest on a path whose whole
         // promise is that it is cheap.
         missing.extend(
@@ -2780,7 +2780,7 @@ async fn missing_signature_descriptors(
                 &content,
                 context,
                 depth,
-                Carriage::sidecar(),
+                Carriage::cosign_tag(),
                 &PlatformFilter::All,
             ))
             .await?,
