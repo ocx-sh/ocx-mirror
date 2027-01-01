@@ -152,7 +152,7 @@ pub static LATEST_TAGS_OVERRIDE: std::sync::Mutex<Option<Vec<String>>> = std::sy
 ///
 /// Rolling and reserved tags are not versions and are skipped: `latest` is the
 /// very tag being decided, and the reserved set is the digest-named keep-tag
-/// safety net plus the OCI referrers/cosign sidecars. `Tag::is_reserved_str` is
+/// safety net plus the OCI referrers/cosign tags. `Tag::is_reserved_str` is
 /// ocx's own classifier rather than a prefix test of ours, so the two cannot
 /// drift: ocx 0.6.0 writes `__ocx.keep.<alg>-<hex>` and still reads the frozen
 /// legacy `<alg>.<hex>` form, and one call covers both. An unparseable version

@@ -1176,11 +1176,11 @@ fn a_bundle_hinted_as_something_other_than_a_dsse_envelope_is_not_charged() {
 }
 
 #[test]
-fn a_cosign_sidecar_is_not_charged_here() {
+fn a_cosign_tag_is_not_charged_here() {
     // Verified through the simple-signing path, outside the bundle cap.
-    let sidecar = referrer(Some("application/vnd.dev.cosign.artifact.sig.v1+json"), &[]);
+    let cosign_signature = referrer(Some("application/vnd.dev.cosign.artifact.sig.v1+json"), &[]);
 
-    assert_eq!(live::count_charged_referrers(&[sidecar]), 0);
+    assert_eq!(live::count_charged_referrers(&[cosign_signature]), 0);
 }
 
 #[tokio::test]

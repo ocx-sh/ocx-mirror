@@ -419,7 +419,7 @@ async fn signature_referrer_count(
 /// charges a slot from what it reads, not from the listing, so a genuine
 /// attestation listed bare spends none, and refusing on the listing would turn
 /// such a destination away for good. The self-check after signing, with the real
-/// verifier, is the gate for them. Cosign `.sig` sidecars go through the separate
+/// verifier, is the gate for them. Cosign `.sig` tags go through the separate
 /// simple-signing path and are not in this cap.
 pub(super) fn count_charged_referrers(descriptors: &[ocx_oci::Descriptor]) -> usize {
     descriptors
