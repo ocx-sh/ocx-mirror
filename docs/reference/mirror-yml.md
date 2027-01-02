@@ -92,7 +92,7 @@ source:
   tag_pattern: "^v(?P<version>\\d+\\.\\d+\\.\\d+)$"
 ```
 
-`tag_pattern` is a regex matched against each release's tag. It **must** contain a named capture group `(?P<version>...)`, whose text becomes the mirrored version; an optional `(?P<prerelease>...)` group is appended as `-<suffix>` and marks the version as a pre-release. Drafts and non-matching tags are skipped. The default pattern is `^v?(?P<version>\d+\.\d+\.\d+)(?:-(?P<prerelease>[0-9a-zA-Z]+))?$`.
+`tag_pattern` is a regex matched against each release's tag. It **must** contain a named capture group `(?P<version>...)`, whose text becomes the mirrored version; an optional `(?P<prerelease>...)` group is appended as `-<suffix>` and marks the version as a pre-release. Drafts and non-matching tags are skipped. The default pattern is `^v?(?P<version>\d+\.\d+\.\d+)(?:-(?P<prerelease>[0-9a-zA-Z]+(?:\.[0-9a-zA-Z]+)*))?$`. It reads `v1.0.0-rc1` and `v1.0.0-rc.1`.
 
 Release listing uses [`GITHUB_TOKEN`][env-github-token] when set — without it, the unauthenticated 60-requests/hour quota applies, which a release-heavy backfill exhausts.
 

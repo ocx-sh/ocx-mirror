@@ -28,6 +28,34 @@ build_timestamp: {build_timestamp}
 }
 
 #[test]
+fn the_default_tag_pattern_reads_dotted_prereleases() {
+    let source: Source = serde_yaml_ng::from_str("{type: github_release, owner: o, repo: r}").unwrap();
+    let Source::GithubRelease { tag_pattern, .. } = source else {
+        panic!("not a github_release source");
+    };
+    let pattern = regex::Regex::new(&tag_pattern).unwrap();
+    let read = |tag: &str| {
+        pattern.captures(tag).map(|found| {
+            found
+                .name("prerelease")
+                .map_or(String::new(), |suffix| suffix.as_str().to_string())
+        })
+    };
+
+    for (tag, prerelease) in [
+        ("v1.0.0", ""),
+        ("v1.0.0-rc1", "rc1"),
+        ("v1.0.0-rc.1", "rc.1"),
+        ("1.0.0-alpha.beta.2", "alpha.beta.2"),
+    ] {
+        assert_eq!(read(tag).as_deref(), Some(prerelease), "{tag}");
+    }
+    for tag in ["v1.0.0-rc.", "v1.0.0-.1", "v1.0.0-rc..1", "v1.0.0.1", "v1.0-rc.1"] {
+        assert_eq!(read(tag), None, "{tag}");
+    }
+}
+
+#[test]
 fn cascade_without_build_stamp_flags_only_none_plus_cascade() {
     // The GC-unsafe combination: re-pointable cascade tags, no unique stamp.
     assert!(spec_with("true", "none").cascade_without_build_stamp());
