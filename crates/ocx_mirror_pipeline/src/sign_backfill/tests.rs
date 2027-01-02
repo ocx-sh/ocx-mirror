@@ -84,7 +84,7 @@ fn any_candidate_counts_as_signed_by_default() {
     for discovery in [
         DiscoveryMethod::ReferrersApi,
         DiscoveryMethod::FallbackTag,
-        DiscoveryMethod::SidecarTag,
+        DiscoveryMethod::CosignTag,
     ] {
         assert!(
             already_signed(&[candidate(discovery)], &filter),
@@ -118,7 +118,7 @@ fn force_overrides_a_present_candidate() {
 fn several_candidates_are_still_signed() {
     let candidates = [
         candidate(DiscoveryMethod::ReferrersApi),
-        candidate(DiscoveryMethod::SidecarTag),
+        candidate(DiscoveryMethod::CosignTag),
     ];
     assert!(already_signed(&candidates, &SignFilter::default()));
 }
@@ -207,7 +207,7 @@ fn both_flags_must_match_the_same_candidate() {
 /// would skip a subject on evidence that says nothing about who signed it.
 #[test]
 fn a_candidate_with_no_identity_never_matches_a_narrowing_filter() {
-    let candidates = [signed_by(DiscoveryMethod::SidecarTag, None, None)];
+    let candidates = [signed_by(DiscoveryMethod::CosignTag, None, None)];
 
     assert!(!already_signed(&candidates, &narrowed(Some("ci@example.com"), None)));
     assert!(!already_signed(&candidates, &narrowed(None, Some("https://x.example"))));
@@ -240,7 +240,7 @@ fn force_outranks_a_matching_narrowing_filter() {
 #[test]
 fn the_skipped_rows_discovery_is_the_candidate_the_filter_matched() {
     let candidates = [
-        signed_by(DiscoveryMethod::SidecarTag, Some("someone@else.example"), None),
+        signed_by(DiscoveryMethod::CosignTag, Some("someone@else.example"), None),
         signed_by(DiscoveryMethod::ReferrersApi, Some("ci@example.com"), None),
     ];
     let filter = narrowed(Some("ci@example.com"), None);
@@ -254,7 +254,7 @@ fn the_skipped_rows_discovery_is_the_candidate_the_filter_matched() {
     // candidate the default filter can be said to have decided on.
     assert_eq!(
         matching_candidate(&candidates, &SignFilter::default()).map(|candidate| candidate.discovery),
-        Some(DiscoveryMethod::SidecarTag),
+        Some(DiscoveryMethod::CosignTag),
     );
     assert!(matching_candidate(&[], &filter).is_none());
 }
