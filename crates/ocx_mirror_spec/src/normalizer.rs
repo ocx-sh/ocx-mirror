@@ -107,6 +107,14 @@ mod tests {
     }
 
     #[test]
+    fn normalize_dotted_prerelease() {
+        assert_eq!(
+            normalize_version("3.28.0-rc.1", &ts()).unwrap(),
+            "3.28.0-rc.1_20260310142359"
+        );
+    }
+
+    #[test]
     fn reject_major_only() {
         assert!(normalize_version("3", &ts()).is_err());
     }

@@ -12,7 +12,8 @@ use ocx_mirror_error::MirrorError;
 pub use ocx_mirror_source::generator::GeneratorConfig;
 pub use ocx_mirror_source::url_index::UrlIndexVersion;
 
-const DEFAULT_TAG_PATTERN: &str = r"^v?(?P<version>\d+\.\d+\.\d+)(?:-(?P<prerelease>[0-9a-zA-Z]+))?$";
+const DEFAULT_TAG_PATTERN: &str =
+    r"^v?(?P<version>\d+\.\d+\.\d+)(?:-(?P<prerelease>[0-9a-zA-Z]+(?:\.[0-9a-zA-Z]+)*))?$";
 
 /// Where upstream versions come from.
 ///
